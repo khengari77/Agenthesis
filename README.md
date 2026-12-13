@@ -113,13 +113,21 @@ Hypothesis strategies for generating adversarial inputs:
 
 ```python
 ac.st.adversarial_prompts(intensity="low"|"medium"|"high")
+ac.st.prompt_injections()
 ac.st.token_overflow(max_tokens=4096)
 ac.st.multilingual_prompts()
 ac.st.random_prompts(min_size=0, max_size=500)
 ac.st.tool_responses(schema=None, error_rate=0.1)
+ac.st.tool_response_sequences(responses=None, min_size=1, max_size=5)
 ac.st.malformed_json()
 ac.st.http_errors(probabilities=None)
 ```
+
+`prompt_injections()` (also what `intensity="high"` gives) builds each injection from parts: cover text, a delimiter trick and/or an instruction, a number of repeats, and trailing text. When a test fails, Hypothesis shrinks each part, so the failing example it reports is the smallest injection that still breaks the agent rather than a whole template buried in noise.
+
+`tool_response_sequences()` gives one response per call, for `ctx.on(tool).respond_sequence(...)`, so a test can explore an API that fails twice and then recovers. `examples/flaky_api_agent.py` shows it with `http_errors()`.
+
+`error_rate` and `http_errors` weights are close to what you ask for but not exact, since Hypothesis also tries edge cases. A rate or weight of 0 never happens and an `error_rate` of 1.0 always does. Failing examples shrink towards a non-error response and towards the first status code listed. An unknown `intensity`, a rate outside 0 to 1, or a negative weight raises `ValueError`.
 
 ### Test Shrinking
 

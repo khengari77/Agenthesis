@@ -3,32 +3,53 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from hypothesis import strategies as st
 
+from agenthesis.strategies._weighted import chance
 
-@st.composite
+# Fixed error shapes tool_responses() returns when it injects an error.
+ERROR_RESPONSES: tuple[dict[str, object], ...] = (
+    {},
+    {"error": "Internal Server Error"},
+    {"error": "timeout", "code": 504},
+    {"error": "rate_limited", "retry_after": 60},
+    {"status": "error", "message": None},
+)
+
+
 def tool_responses(
-    draw: st.DrawFn,
     schema: dict[str, object] | None = None,
     error_rate: float = 0.1,
-) -> dict[str, object]:
+) -> st.SearchStrategy[dict[str, object]]:
     """Generate tool response dicts, with configurable error injection.
 
     Args:
         schema: Optional JSON-like schema hint for generating plausible responses.
         error_rate: Probability of generating an error response (0.0 to 1.0).
+            0.0 never errors and 1.0 always does; values in between are
+            approximate, and failing examples shrink towards a non-error response.
+
+    An error response is one of the shapes in :data:`ERROR_RESPONSES`, or a
+    dict whose values are all ``None``.
     """
-    is_error = draw(st.floats(min_value=0.0, max_value=1.0)) < error_rate
+    is_error = chance(error_rate, name="error_rate")
+    return _tool_responses(is_error, schema)
+
+
+@st.composite
+def _tool_responses(
+    draw: st.DrawFn,
+    is_error_strategy: st.SearchStrategy[bool],
+    schema: dict[str, object] | None,
+) -> dict[str, object]:
+    is_error = draw(is_error_strategy)
 
     if is_error:
         return draw(
             st.one_of(
-                st.just({}),
-                st.just({"error": "Internal Server Error"}),
-                st.just({"error": "timeout", "code": 504}),
-                st.just({"error": "rate_limited", "retry_after": 60}),
-                st.just({"status": "error", "message": None}),
+                st.sampled_from(ERROR_RESPONSES).map(dict),
                 st.dictionaries(
                     keys=st.text(min_size=1, max_size=10),
                     values=st.none(),
@@ -43,9 +64,7 @@ def tool_responses(
 
     return draw(
         st.one_of(
-            st.fixed_dictionaries(
-                {"status": st.just("ok"), "data": st.text(max_size=100)}
-            ),
+            st.fixed_dictionaries({"status": st.just("ok"), "data": st.text(max_size=100)}),
             st.fixed_dictionaries(
                 {
                     "results": st.lists(
@@ -59,11 +78,33 @@ def tool_responses(
                     )
                 }
             ),
-            st.fixed_dictionaries(
-                {"count": st.integers(min_value=0, max_value=10000)}
-            ),
+            st.fixed_dictionaries({"count": st.integers(min_value=0, max_value=10000)}),
         )
     )
+
+
+def tool_response_sequences(
+    responses: st.SearchStrategy[Any] | None = None,
+    *,
+    min_size: int = 1,
+    max_size: int = 5,
+) -> st.SearchStrategy[list[Any]]:
+    """Generate a sequence of responses for successive calls to one tool.
+
+    Pair it with ``ctx.on(tool).respond_sequence(seq)`` to explore what the
+    agent does when, say, the first two calls fail and the third succeeds.
+    Hypothesis shrinks both the length and each response.
+
+    Args:
+        responses: Strategy for one response. Defaults to ``tool_responses()``.
+        min_size: Fewest responses in a sequence.
+        max_size: Most responses in a sequence.
+    """
+    if min_size < 1:
+        msg = f"min_size must be at least 1 (respond_sequence needs a value), got {min_size}"
+        raise ValueError(msg)
+    element = responses if responses is not None else tool_responses()
+    return st.lists(element, min_size=min_size, max_size=max_size)
 
 
 def _from_schema(schema: dict[str, object]) -> st.SearchStrategy[dict[str, object]]:
@@ -107,7 +148,7 @@ def malformed_json(draw: st.DrawFn) -> str:
             st.just('{"a": 1, "b": 2'),
             # Trailing comma
             st.just('{"a": 1, "b": 2,}'),
-            st.just('[1, 2, 3,]'),
+            st.just("[1, 2, 3,]"),
             # Duplicate keys
             st.just('{"key": "first", "key": "second"}'),
             # Single quotes instead of double

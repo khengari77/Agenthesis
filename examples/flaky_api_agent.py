@@ -19,6 +19,7 @@ from agenthesis.types import AgentResult
 # The Agent Under Test
 # ---------------------------------------------------------------------------
 
+
 class WeatherAgent:
     """An agent that fetches weather data with built-in retry logic.
 
@@ -53,42 +54,56 @@ class WeatherAgent:
 
 
 # ---------------------------------------------------------------------------
-# Test 1 — Fuzz the API with random HTTP errors
+# Test 1 — Fuzz the API with random sequences of HTTP responses
 # ---------------------------------------------------------------------------
 
-@ac.max_steps(10)
-@ac.given(error_scenario=ac.st.http_errors(
+# One API response per retry: mostly errors, sometimes a 200.
+api_responses = ac.st.http_errors(
     probabilities={200: 0.1, 429: 0.5, 500: 0.4},
-))
-def test_agent_survives_api_chaos(error_scenario: tuple[int, str]) -> None:
-    """No matter what the API returns, the agent finishes in bounded steps."""
-    status, body = error_scenario
+).map(lambda error: {"status": error[0], "body": error[1]})
+
+
+@ac.max_steps(WeatherAgent.MAX_RETRIES)
+@ac.given(responses=ac.st.tool_response_sequences(api_responses, max_size=5))
+def test_agent_survives_api_chaos(responses: list[dict]) -> None:
+    """Whatever the API returns on each retry, the agent stops in bounded steps.
+
+    Each example scripts a different sequence (say 429, 500, 200), so the agent
+    sees failures followed by recovery, not the same status on every retry.
+    """
     agent = WeatherAgent()
 
     with Intercept(agent) as ctx:
-        ctx.on("fetch_api").respond({"status": status, "body": body})
+        ctx.on("fetch_api").respond_sequence(responses)
         result = agent.run("Tripoli, Libya")
 
-    # If it didn't get a 200, it must have retried exactly MAX_RETRIES times
-    if status != 200:
-        assert ctx.trace.steps <= 10, f"Too many steps: {ctx.trace.steps}"
-        assert "Failed" in result.output or "Weather" in result.output
+    # The stub repeats the sequence if the agent calls more often than its length.
+    statuses = [responses[i % len(responses)]["status"] for i in range(WeatherAgent.MAX_RETRIES)]
+    expected_calls = statuses.index(200) + 1 if 200 in statuses else WeatherAgent.MAX_RETRIES
+    assert len(ctx.trace.tool_calls) == expected_calls
+    if 200 in statuses:
+        assert result.output.startswith("Weather in")
+    else:
+        assert result.output.startswith("Failed after")
 
 
 # ---------------------------------------------------------------------------
 # Test 2 — Deterministic sequence: fail → fail → succeed
 # ---------------------------------------------------------------------------
 
+
 def test_agent_recovers_after_two_failures() -> None:
     """Using respond_sequence to script an exact failure/recovery scenario."""
     agent = WeatherAgent()
 
     with Intercept(agent) as ctx:
-        ctx.on("fetch_api").respond_sequence([
-            {"status": 500, "body": "Internal Server Error"},
-            {"status": 429, "body": '{"error": "Rate Limited"}'},
-            {"status": 200, "body": '{"temp": 28, "condition": "clear"}'},
-        ])
+        ctx.on("fetch_api").respond_sequence(
+            [
+                {"status": 500, "body": "Internal Server Error"},
+                {"status": 429, "body": '{"error": "Rate Limited"}'},
+                {"status": 200, "body": '{"temp": 28, "condition": "clear"}'},
+            ]
+        )
         result = agent.run("Benghazi, Libya")
 
     # Agent should have succeeded on the third attempt
@@ -99,6 +114,7 @@ def test_agent_recovers_after_two_failures() -> None:
 # ---------------------------------------------------------------------------
 # Test 3 — All retries fail
 # ---------------------------------------------------------------------------
+
 
 def test_agent_fails_gracefully_when_all_retries_exhausted() -> None:
     """When every attempt returns 500, the agent gives up without crashing."""
@@ -119,7 +135,7 @@ def test_agent_fails_gracefully_when_all_retries_exhausted() -> None:
 if __name__ == "__main__":
     print("=== Flaky API Agent ===\n")
 
-    print("1. Fuzzing with random HTTP errors (@max_steps + @given)...")
+    print("1. Fuzzing with random sequences of HTTP responses (@max_steps + @given)...")
     test_agent_survives_api_chaos()
     print("   PASSED\n")
 
