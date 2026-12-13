@@ -6,7 +6,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Weekly, so new security advisories surface even when nobody pushes.
+    # Weekly, so new security advisories and runner changes surface even when
+    # nobody pushes.
     - cron: "17 4 * * 1"
   workflow_dispatch:
 
@@ -20,12 +21,13 @@ concurrency:
 env:
   UV_VERSION: "0.13.15"
   FORCE_COLOR: "1"
+  PYTHONHASHSEED: "random"
 
 jobs:
-  lint:
-    name: Lint and format
+  static:
+    name: Static analysis
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -38,51 +40,39 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.12"
           enable-cache: true
-          cache-suffix: lint
+          cache-suffix: static
 
-      - name: Install dependencies
-        run: uv sync --locked --no-default-groups --group lint
+      - name: Install
+        run: uv sync --locked --all-extras
 
-      - name: Ruff lint
-        run: uv run --no-sync ruff check --output-format=github .
+      # Lint, format, strict mypy, basedpyright, vulture, deptry, codespell,
+      # actionlint, zizmor (offline), file hygiene, lockfile check.
+      - name: Run every pre-commit hook
+        run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure --color always
 
-      - name: Ruff format
-        run: uv run --no-sync ruff format --check --diff .
-
-  typecheck:
-    name: Type check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: "3.12"
-          enable-cache: true
-          cache-suffix: typecheck
-
-      - name: Install dependencies
-        run: uv sync --locked --all-extras --no-default-groups --group lint --group test
-
-      - name: Mypy
-        run: uv run --no-sync mypy
+      # The online audits check pinned actions against known advisories and
+      # impostor commits, which needs the API.
+      - name: zizmor (online audits)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-sync zizmor --format github .github/
 
   test:
-    name: Tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        os: [ubuntu-latest]
+        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          - os: macos-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,11 +85,54 @@ jobs:
           enable-cache: true
           cache-suffix: test-${{ matrix.python-version }}
 
-      - name: Install dependencies
+      - name: Install
         run: uv sync --locked --all-extras --no-default-groups --group test
 
-      - name: Run tests
-        run: uv run --no-sync pytest -v --timeout=30
+      - name: Run tests with coverage
+        run: uv run --no-sync coverage run -m pytest
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.os }}-${{ matrix.python-version }}
+          path: .coverage.*
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  coverage:
+    name: Coverage
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-suffix: coverage
+
+      - name: Install
+        run: uv sync --locked --no-default-groups --group test
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+
+      # Fails if branch coverage drops below fail_under in pyproject.toml.
+      - name: Combine and check
+        run: |
+          uv run --no-sync coverage combine
+          uv run --no-sync coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync coverage report
 
   test-minimal:
     name: Tests without optional extras
@@ -119,16 +152,16 @@ jobs:
           enable-cache: true
           cache-suffix: minimal
 
-      # The core install must pass its tests; tests that need an extra must
-      # skip, not fail.
-      - name: Install dependencies
+      # The core install must import and pass its tests; tests needing an
+      # extra must skip, not fail.
+      - name: Install
         run: uv sync --locked --no-default-groups --group test
 
       - name: Run tests
-        run: uv run --no-sync pytest --timeout=30
+        run: uv run --no-sync pytest
 
   test-lowest:
-    name: Tests with lowest declared versions
+    name: Tests with lowest declared dependency versions
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -151,7 +184,7 @@ jobs:
         run: uv sync --resolution lowest-direct --all-extras --no-default-groups --group test
 
       - name: Run tests
-        run: uv run --no-sync pytest --timeout=30
+        run: uv run --no-sync pytest
 
   examples:
     name: Examples import and collect
@@ -171,17 +204,63 @@ jobs:
           enable-cache: true
           cache-suffix: examples
 
-      - name: Install dependencies
+      - name: Install
         run: uv sync --locked --all-extras --no-default-groups --group test --group examples
 
       # Some examples fail on purpose and the LangChain ones need a model
-      # server, so this only checks that every example imports and its tests
-      # collect.
+      # server, so this checks that every example imports and its tests
+      # collect, without running them.
       - name: Collect example tests
         run: uv run --no-sync pytest examples --collect-only -q
 
+  package:
+    name: Build and check the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-suffix: package
+
+      - name: Build sdist and wheel
+        run: uv build --no-sources
+
+      - name: Check metadata and wheel contents
+        run: |
+          uv sync --locked --no-default-groups --group package
+          uv run --no-sync twine check --strict dist/*
+          uv run --no-sync check-wheel-contents dist/*.whl
+
+      # Runs the test suite against the installed wheel, from outside the
+      # source tree, to catch files missing from the package.
+      - name: Test the installed wheel
+        run: |
+          uv export --frozen --only-group test --no-hashes --no-emit-project -o "$RUNNER_TEMP/test-reqs.txt"
+          uv venv "$RUNNER_TEMP/wheel-venv"
+          wheel=$(echo dist/*.whl)
+          VIRTUAL_ENV="$RUNNER_TEMP/wheel-venv" uv pip install "agenthesis[all] @ file://$PWD/$wheel" -r "$RUNNER_TEMP/test-reqs.txt"
+          cp -r tests "$RUNNER_TEMP/tests"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -I -c "import agenthesis, sys; assert 'site-packages' in agenthesis.__file__, agenthesis.__file__"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -I -m pytest -c "$GITHUB_WORKSPACE/pyproject.toml" --rootdir "$RUNNER_TEMP" "$RUNNER_TEMP/tests"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
+
   audit:
-    name: Dependency audit
+    name: Dependency vulnerability audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -200,9 +279,7 @@ jobs:
 
       # Audits every locked package, extras and dev tools included. Each
       # ignored advisory has no fixed release yet and reaches us only through
-      # the optional dspy extra. Remove its line once a fix ships:
-      #   PYSEC-2026-2447: diskcache 5.6.3, pickle-based cache.
-      #   PYSEC-2026-4403 to 4406: orjson 3.13.0.
+      # an optional extra; remove its line once a fix ships.
       - name: pip-audit
         run: |
           uv sync --locked --no-default-groups --group audit
@@ -214,13 +291,15 @@ jobs:
             --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
             --ignore-vuln PYSEC-2026-4406
+          # PYSEC-2026-2447: diskcache 5.6.3 (via the dspy extra), pickle cache.
+          # PYSEC-2026-4403..4406: orjson 3.13.0 (via the langchain and dspy extras).
 
   # One stable check name to mark as required in the branch ruleset.
-  # It passes only when every job above succeeded.
+  # It passes only when every job above passed.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [lint, typecheck, test, test-minimal, test-lowest, examples, audit]
+    needs: [static, test, coverage, test-minimal, test-lowest, examples, package, audit]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

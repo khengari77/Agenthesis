@@ -1,5 +1,5 @@
-# Keeps the pinned action SHAs and uv.lock current. Updates are grouped to
-# keep the PR count low, and each PR still has to pass CI.
+# Keeps pinned action SHAs and uv.lock current. Updates are grouped to keep
+# the PR count low; each PR still has to pass CI.
 version: 2
 updates:
   - package-ecosystem: github-actions

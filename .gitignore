@@ -14,3 +14,7 @@ venv/
 .ruff_cache/
 *.so
 .DS_Store
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/

@@ -10,11 +10,9 @@ Closes #
 
 ## Checklist
 
-- [ ] `uv run ruff check .` passes
-- [ ] `uv run ruff format --check .` passes
-- [ ] `uv run mypy` passes
+- [ ] `uv run pre-commit run --all-files` passes
 - [ ] `uv run pytest` passes
 - [ ] `uv.lock` is committed if dependencies changed
 - [ ] Tests added or updated for the change in behaviour
 - [ ] Public API changes are reflected in `README.md`
-- [ ] If this PR cleans a file listed in a baseline in `pyproject.toml`, its entry is removed
+- [ ] If this PR cleans a file listed in a baseline (see CONTRIBUTING.md), its entry is removed
