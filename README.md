@@ -64,6 +64,8 @@ Decorators that assert behavioral properties. They enforce limits at runtime (ab
 | `@requires_before(a, b)` | Tool `a` must be called before tool `b` |
 | `@output_matches_schema(s)` | Output conforms to a JSON schema |
 
+An invariant checks the `Intercept`s that belong to the test: those opened inside the test, and those opened by its function-scoped fixtures (including autouse ones). For a fixture's `Intercept`, the trace starts when the test starts, so calls made during fixture setup aren't checked. An `Intercept` held by a module-, class- or session-scoped fixture isn't checked, because its trace spans several tests, and neither is one opened in another thread. A test that relies only on such an `Intercept` fails and says so.
+
 ### Fuzzing Strategies
 
 Hypothesis strategies for generating adversarial inputs:
