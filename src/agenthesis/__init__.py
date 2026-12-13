@@ -5,6 +5,7 @@ __version__ = "0.1.0"
 from agenthesis import strategies as st
 from agenthesis._given import given
 from agenthesis.intercept import DefaultResolver, Intercept
+from agenthesis.llm import extract_token_usage, track_llm
 from agenthesis.properties import (
     lark_grammar,
     max_llm_calls,
@@ -44,6 +45,7 @@ __all__ = [
     "ToolCall",
     "ToolKit",
     "ToolResolver",
+    "extract_token_usage",
     "given",
     "lark_grammar",
     "PromptShrinker",
@@ -56,4 +58,5 @@ __all__ = [
     "output_matches_schema",
     "requires_before",
     "st",
+    "track_llm",
 ]

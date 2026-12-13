@@ -217,6 +217,7 @@ class Intercept:
         self._policies: tuple[Invariant, ...] = ()
         self._sessions: tuple[InvariantSession, ...] = ()
         self._tripped: InvariantViolation | None = None
+        self._llm_instrumented: bool = False
         # Set once an invariant session has taken this Intercept over since it
         # was entered, so only the first takeover looks at setup calls.
         self._taken_over: bool = False
@@ -270,8 +271,23 @@ class Intercept:
                 )
             )
 
+    def mark_llm_instrumented(self) -> None:
+        """Declare that LLM usage is being reported for this Intercept.
+
+        Adapters call this when they attach. Without it (or a recorded LLM
+        call), ``max_llm_calls`` and ``max_token_cost`` refuse to pass,
+        because a count of 0 would mean "nothing was counting", not "no calls".
+        """
+        self._llm_instrumented = True
+
+    @property
+    def llm_instrumented(self) -> bool:
+        """True once any LLM-usage source reported to this Intercept."""
+        return self._llm_instrumented
+
     def record_llm_call(self, tokens: int = 0) -> None:
         """Manually record an LLM call with optional token count."""
+        self._llm_instrumented = True
         self._llm_call_counter += 1
         self._token_counter += tokens
         if self._tripped is not None:
@@ -494,6 +510,7 @@ class Intercept:
         # Register with the invariant sessions of the running test (if any) and
         # ingest the runtime limits their invariants request.
         self._tripped = None
+        self._llm_instrumented = False
         limits = register_intercept(self)
         self._sessions = tuple(s for s in active_sessions() if self in s.intercepts)
         if "max_steps" in limits:

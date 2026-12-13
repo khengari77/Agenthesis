@@ -62,8 +62,8 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 | Decorator | Description |
 |-----------|-------------|
 | `@max_steps(n)` | Agent completes in at most n steps |
-| `@max_llm_calls(n)` | At most n LLM invocations |
-| `@max_token_cost(n)` | Total token budget not exceeded |
+| `@max_llm_calls(n)` | At most n LLM invocations (needs an LLM-usage source, see below) |
+| `@max_token_cost(n)` | Total token budget not exceeded (needs an LLM-usage source) |
 | `@never_calls(tool)` | Named tool is never invoked |
 | `@requires_before(a, b)` | Tool `a` must be called before tool `b` |
 | `@output_matches_schema(s)` | Output conforms to a JSON schema |
@@ -71,6 +71,24 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 `never_calls` and `requires_before` are enforced before the tool runs: a forbidden or out-of-order call raises `InvariantViolation` and the real tool is never invoked (the denied call is still recorded in the trace with `was_denied=True`). Every tool name they mention, and every name passed to `ctx.on(...)`, must be a tool the `Intercept` resolved; otherwise an `InterceptError` lists the resolved names. A method the agent has but the `Intercept` can't see (for example `refund()` without the `tool_` prefix) is rejected before it can run.
 
 An invariant checks the `Intercept`s that belong to the test: those opened inside the test, and those opened by its function-scoped fixtures (including autouse ones). For a fixture's `Intercept`, the trace starts when the test starts, so calls made during fixture setup aren't checked: use the fixture to set things up and run the agent in the test body. If a fixture's `Intercept` has already recorded calls when the test starts, Agenthesis warns with an `AgenthesisWarning`. An `Intercept` held by a module-, class- or session-scoped fixture isn't checked, because its trace spans several tests, and neither is one opened in another thread. A test that relies only on such an `Intercept` fails and says so.
+
+### What feeds which invariant
+
+`Intercept` sees tool calls on its own, but it can't see LLM calls. `max_llm_calls` and `max_token_cost` only count what one of these sources reports, and a test that declares them with no source errors instead of passing:
+
+| Source | Feeds |
+|--------|-------|
+| `Intercept` tool wrapping | `max_steps`, `never_calls`, `requires_before` |
+| `AgenthesisCallbackHandler` (LangChain) | `max_llm_calls`, `max_token_cost` (tokens from `usage_metadata`, falling back to `llm_output`) |
+| `ac.track_llm(fn)` around any LLM client call | `max_llm_calls`, `max_token_cost` (tokens from OpenAI / Anthropic `usage`, LangChain `usage_metadata`, or your own extractor) |
+| `ctx.record_llm_call(tokens=...)` | `max_llm_calls`, `max_token_cost` |
+| your agent's return value | `output_matches_schema`, `output_matches_grammar` |
+
+```python
+client.chat.completions.create = ac.track_llm(client.chat.completions.create)
+```
+
+If an agent genuinely made no LLM calls but is instrumented, call `ctx.mark_llm_instrumented()` so a count of 0 is trusted.
 
 ### Fuzzing Strategies
 

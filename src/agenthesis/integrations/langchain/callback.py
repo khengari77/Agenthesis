@@ -8,12 +8,35 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.callbacks import BaseCallbackHandler
 
 from agenthesis._context import get_active_intercept
+from agenthesis.llm import extract_token_usage
 from agenthesis.types import ToolCall
 
 if TYPE_CHECKING:
     from uuid import UUID
 
     from langchain_core.outputs import LLMResult
+
+
+def _tokens_from_llm_result(response: LLMResult) -> int:
+    """Total tokens for one LLM run.
+
+    Prefers per-message ``usage_metadata`` (current chat models), then falls
+    back to the provider's ``llm_output`` (``token_usage`` / ``usage``).
+    """
+    found = False
+    total = 0
+    for generations in response.generations:
+        for generation in generations:
+            message = getattr(generation, "message", None)
+            tokens = extract_token_usage(message) if message is not None else None
+            if tokens is not None:
+                found = True
+                total += tokens
+    if found:
+        return total
+    if isinstance(response.llm_output, dict):
+        return extract_token_usage(response.llm_output) or 0
+    return 0
 
 
 class AgenthesisCallbackHandler(BaseCallbackHandler):
@@ -26,18 +49,26 @@ class AgenthesisCallbackHandler(BaseCallbackHandler):
         self._tool_calls: int = 0
         self._pending_tools: dict[UUID, dict[str, Any]] = {}
 
+    def on_llm_start(self, serialized: dict[str, Any], prompts: list[str], **kwargs: Any) -> None:
+        ctx = get_active_intercept()
+        if ctx is not None:
+            ctx.mark_llm_instrumented()
+
+    def on_chat_model_start(
+        self, serialized: dict[str, Any], messages: list[list[Any]], **kwargs: Any
+    ) -> None:
+        ctx = get_active_intercept()
+        if ctx is not None:
+            ctx.mark_llm_instrumented()
+
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
         ctx = get_active_intercept()
         if ctx is None:
             return  # No open Intercept: nothing to record into
 
-        total_tokens = 0
-        if response.llm_output and isinstance(response.llm_output, dict):
-            token_usage = response.llm_output.get("token_usage", {})
-            if isinstance(token_usage, dict):
-                total_tokens = token_usage.get("total_tokens", 0)
+        total_tokens = _tokens_from_llm_result(response)
 
-        # InvariantViolation propagates — NOT inside try/except
+        # The breach propagates — NOT inside try/except.
         # Increment local counters AFTER ctx call so they stay in sync on violation.
         ctx.record_llm_call(tokens=total_tokens)
         self._llm_calls += 1
