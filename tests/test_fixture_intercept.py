@@ -421,3 +421,79 @@ def test_second(ctx):
 """,
         )
         result.assert_outcomes(passed=2)
+
+
+class TestSetupCallsWarning:
+    """Setup calls stay out of the trace, but running the agent there is flagged."""
+
+    def test_calls_during_fixture_setup_warn(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent) as c:
+        agent.tool_refund()
+        c.record_llm_call(tokens=5)
+        yield agent
+
+
+@never_calls("refund")
+def test_search_only(ctx):
+    ctx.tool_search()
+""",
+        )
+        result.assert_outcomes(passed=1, warnings=1)
+        result.stdout.fnmatch_lines(
+            [
+                "*AgenthesisWarning: An Intercept on Agent recorded 1 tool call(s), "
+                "1 LLM call(s) during fixture setup*Run the agent in the test body*",
+            ]
+        )
+
+    def test_quiet_fixture_does_not_warn(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        yield agent
+
+
+@never_calls("refund")
+def test_search_only(ctx):
+    ctx.tool_search()
+
+
+def test_undecorated(ctx):
+    ctx.tool_refund()
+""",
+        )
+        result.assert_outcomes(passed=2)
+        result.stdout.no_fnmatch_line("*AgenthesisWarning*")
+
+    def test_warning_can_be_made_an_error(self, pytester: pytest.Pytester) -> None:
+        pytester.makepyfile(
+            AGENT_SOURCE
+            + """
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        agent.tool_search()
+        yield agent
+
+
+@never_calls("refund")
+def test_search_only(ctx):
+    ctx.tool_search()
+"""
+        )
+        run = pytester.runpytest(
+            "-p", "no:cacheprovider", "-W", "error::agenthesis.AgenthesisWarning"
+        )
+        run.assert_outcomes(failed=1)
+        run.stdout.fnmatch_lines(["*AgenthesisWarning*fixture setup*"])
