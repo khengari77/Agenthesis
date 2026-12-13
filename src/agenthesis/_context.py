@@ -25,7 +25,7 @@ from __future__ import annotations
 import contextvars
 from typing import TYPE_CHECKING, Any
 
-from agenthesis.types import AgenthesisError, InterceptError
+from agenthesis.types import AgenthesisError, InterceptError, InvariantViolation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -59,6 +59,7 @@ class InvariantSession:
         self.invariants: tuple[Invariant, ...] = tuple(invariants)
         self.intercepts: list[Intercept] = []
         self._open: list[Intercept] = []
+        self.tripped: InvariantViolation | None = None
         # Opened by the test's function-scoped fixtures, with the limits they
         # had before this session took them over.
         self._adopted: list[tuple[Intercept, AdoptedState]] = []
@@ -78,7 +79,7 @@ class InvariantSession:
                 if id(ctx) in in_a_session:
                     continue
                 if baseline is not None and ctx not in baseline:
-                    self._adopted.append((ctx, ctx._adopt(self.invariants, limits)))
+                    self._adopted.append((ctx, ctx._adopt(self, self.invariants, limits)))
                     self.intercepts.append(ctx)
                 else:
                     self._outside.append(ctx)
@@ -100,13 +101,24 @@ class InvariantSession:
         if self._session_token is not None:
             _session_stack.reset(self._session_token)
 
+    def trip(self, violation: InvariantViolation) -> None:
+        """Record a runtime breach. The first one wins."""
+        if self.tripped is None:
+            self.tripped = violation
+
     def _release_adopted(self) -> None:
         for ctx, saved in reversed(self._adopted):
             ctx._release(saved)
         self._adopted.clear()
 
     def finish(self, result: Any) -> None:
-        """Verify no Intercept leaked, then evaluate every invariant."""
+        """Fail on a recorded runtime breach or a leaked Intercept, then check invariants.
+
+        A breach recorded during the run fails the test even if the agent
+        swallowed the abort.
+        """
+        if self.tripped is not None:
+            raise self.tripped
         if self._open:
             names = ", ".join(repr(c) for c in self._open)
             msg = (
@@ -187,6 +199,7 @@ def register_intercept(ctx: Intercept) -> dict[str, int]:
     """Push an entered Intercept and register it with every open session.
 
     Returns the runtime limits the open sessions request (tightest wins).
+    The sessions are available afterwards as ``active_sessions()``.
     """
     _intercept_stack.set((*_intercept_stack.get(), ctx))
     limits: dict[str, int] = {}

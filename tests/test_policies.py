@@ -81,15 +81,16 @@ class TestNeverCallsBlocks:
         assert excinfo.value.trace is not None
         assert excinfo.value.trace.tool_calls[-1].was_denied
 
-    def test_swallowed_denial_still_fails_post_mortem(self) -> None:
+    def test_swallowed_denial_still_fails(self) -> None:
         agent = RefundAgent()
 
         @never_calls("refund")
         def run_test() -> None:
-            with Intercept(agent), contextlib.suppress(InvariantViolation):
-                agent.tool_refund()  # a careless agent swallows the error
+            # A careless agent swallows even BaseException.
+            with Intercept(agent), contextlib.suppress(BaseException):
+                agent.tool_refund()
 
-        with pytest.raises(InvariantViolation, match="called 1 time"):
+        with pytest.raises(InvariantViolation, match="never_calls"):
             run_test()
         assert agent.ledger == []
 

@@ -106,6 +106,23 @@ class InvariantViolation(AgenthesisError):  # noqa: N818
         super().__init__(f"[{invariant}] {message}")
 
 
+class AgentAbort(BaseException):  # noqa: N818
+    """Raised inside the agent when a runtime limit or tool policy is breached.
+
+    Derives from ``BaseException`` (like ``KeyboardInterrupt``) so that agent
+    loops using ``except Exception`` to feed tool errors back to the model
+    cannot swallow it. ``Intercept`` and the invariant runner convert it back
+    to the underlying :class:`InvariantViolation`, so pytest and Hypothesis see
+    an ordinary failure. An agent that catches ``BaseException`` defeats the
+    abort, but every later tool call is still refused and the test still fails
+    with the first violation.
+    """
+
+    def __init__(self, violation: InvariantViolation) -> None:
+        self.violation = violation
+        super().__init__(str(violation))
+
+
 class InterceptError(AgenthesisError):
     """Raised when tool interception fails."""
 

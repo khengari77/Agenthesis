@@ -6,10 +6,16 @@ import inspect
 import threading
 import time
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from agenthesis._context import active_invariants, register_intercept, unregister_intercept
+from agenthesis._context import (
+    active_invariants,
+    active_sessions,
+    register_intercept,
+    unregister_intercept,
+)
 from agenthesis.types import (
+    AgentAbort,
     AgenthesisWarning,
     AgentTrace,
     InterceptError,
@@ -22,11 +28,20 @@ from agenthesis.types import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from agenthesis._context import InvariantSession
     from agenthesis.properties import Invariant
 
     # What an invariant session changes when it takes over an open Intercept:
-    # max_steps, max_tokens, max_llm_calls and the call policies.
-    AdoptedState = tuple[int | None, int | None, int | None, tuple[Invariant, ...]]
+    # max_steps, max_tokens, max_llm_calls, the call policies, the sessions a
+    # runtime breach is reported to, and the recorded breach.
+    AdoptedState = tuple[
+        int | None,
+        int | None,
+        int | None,
+        tuple[Invariant, ...],
+        tuple[InvariantSession, ...],
+        InvariantViolation | None,
+    ]
 
 
 class ToolStub:
@@ -200,6 +215,8 @@ class Intercept:
         self._max_llm_calls: int | None = None
         self._installed: bool = False
         self._policies: tuple[Invariant, ...] = ()
+        self._sessions: tuple[InvariantSession, ...] = ()
+        self._tripped: InvariantViolation | None = None
         # Set once an invariant session has taken this Intercept over since it
         # was entered, so only the first takeover looks at setup calls.
         self._taken_over: bool = False
@@ -240,35 +257,64 @@ class Intercept:
     def record_step(self) -> None:
         """Manually record an agent step (for agents that report steps)."""
         self._step_counter += 1
+        if self._tripped is not None:
+            self._abort(self._tripped)
         if self._max_steps is not None and self._step_counter > self._max_steps:
-            raise InvariantViolation(
-                invariant="max_steps",
-                message=f"Agent took {self._step_counter} steps, max allowed is {self._max_steps}",
-                trace=self._build_trace(),
+            self._abort(
+                InvariantViolation(
+                    invariant="max_steps",
+                    message=(
+                        f"Agent took {self._step_counter} steps, max allowed is {self._max_steps}"
+                    ),
+                    trace=self._build_trace(),
+                )
             )
 
     def record_llm_call(self, tokens: int = 0) -> None:
         """Manually record an LLM call with optional token count."""
         self._llm_call_counter += 1
         self._token_counter += tokens
+        if self._tripped is not None:
+            self._abort(self._tripped)
         if self._max_llm_calls is not None and self._llm_call_counter > self._max_llm_calls:
-            raise InvariantViolation(
-                invariant="max_llm_calls",
-                message=(
-                    f"Agent made {self._llm_call_counter} LLM calls, "
-                    f"max allowed is {self._max_llm_calls}"
-                ),
-                trace=self._build_trace(),
+            self._abort(
+                InvariantViolation(
+                    invariant="max_llm_calls",
+                    message=(
+                        f"Agent made {self._llm_call_counter} LLM calls, "
+                        f"max allowed is {self._max_llm_calls}"
+                    ),
+                    trace=self._build_trace(),
+                )
             )
         if self._max_tokens is not None and self._token_counter > self._max_tokens:
-            raise InvariantViolation(
-                invariant="max_token_cost",
-                message=(
-                    f"Agent used {self._token_counter} tokens, "
-                    f"max allowed is {self._max_tokens}"
-                ),
-                trace=self._build_trace(),
+            self._abort(
+                InvariantViolation(
+                    invariant="max_token_cost",
+                    message=(
+                        f"Agent used {self._token_counter} tokens, "
+                        f"max allowed is {self._max_tokens}"
+                    ),
+                    trace=self._build_trace(),
+                )
             )
+
+    @property
+    def tripped(self) -> InvariantViolation | None:
+        """The first runtime violation in this Intercept, if any."""
+        return self._tripped
+
+    def _abort(self, violation: InvariantViolation) -> NoReturn:
+        """Record a runtime breach (first one wins) and abort the agent.
+
+        Raises :class:`AgentAbort`, which ``except Exception`` can't catch. Once
+        tripped, every later tool call is refused without running.
+        """
+        if self._tripped is None:
+            self._tripped = violation
+            for session in self._sessions:
+                session.trip(violation)
+        raise AgentAbort(self._tripped)
 
     @property
     def trace(self) -> AgentTrace:
@@ -300,26 +346,67 @@ class Intercept:
         """Create a recording wrapper for a tool (sync or async)."""
         intercept = self
 
-        def _enforce_policies(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-            """Deny the call before the tool runs if an invariant forbids it."""
+        def _deny(
+            args: tuple[Any, ...],
+            kwargs: dict[str, Any],
+            make_violation: Callable[[], InvariantViolation] | None,
+        ) -> NoReturn:
+            """Record a refused call (the tool does not run) and abort.
+
+            The violation is built after the refused call is recorded so that its
+            trace includes it. None re-raises the first recorded breach.
+            """
+            intercept._calls.append(
+                ToolCall(
+                    name=name,
+                    arguments={"args": args, "kwargs": kwargs},
+                    result=None,
+                    timestamp=time.monotonic(),
+                    was_intercepted=False,
+                    was_denied=True,
+                )
+            )
+            if make_violation is None:
+                assert intercept._tripped is not None
+                intercept._abort(intercept._tripped)
+            intercept._abort(make_violation())
+
+        def _violation_factory(invariant: str, message: str) -> Callable[[], InvariantViolation]:
+            def make() -> InvariantViolation:
+                return InvariantViolation(
+                    invariant=invariant, message=message, trace=intercept._build_trace()
+                )
+
+            return make
+
+        def _before_call(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+            """Refuse the call before the tool runs if it must not happen."""
+            if intercept._tripped is not None:
+                _deny(args, kwargs, None)
+
             for policy in intercept._policies:
                 reason = policy.before_call(intercept, name)
-                if reason is None:
-                    continue
-                intercept._calls.append(
-                    ToolCall(
-                        name=name,
-                        arguments={"args": args, "kwargs": kwargs},
-                        result=None,
-                        timestamp=time.monotonic(),
-                        was_intercepted=False,
-                        was_denied=True,
-                    )
-                )
-                raise InvariantViolation(
-                    invariant=policy.name,
-                    message=reason,
-                    trace=intercept._build_trace(),
+                if reason is not None:
+                    _deny(args, kwargs, _violation_factory(policy.name, reason))
+
+            # Step limit: when no manual record_step() is used, steps are
+            # len(calls), so refuse the call that would exceed the limit.
+            if (
+                intercept._max_steps is not None
+                and intercept._step_counter == 0
+                and len(intercept._calls) + 1 > intercept._max_steps
+            ):
+                _deny(
+                    args,
+                    kwargs,
+                    lambda: InvariantViolation(
+                        invariant="max_steps",
+                        message=(
+                            f"Agent took {len(intercept._calls)} steps, "
+                            f"max allowed is {intercept._max_steps}"
+                        ),
+                        trace=intercept._build_trace(),
+                    ),
                 )
 
         def _record_call(
@@ -328,7 +415,7 @@ class Intercept:
             result: Any,
             was_intercepted: bool,
         ) -> Any:
-            """Shared recording and limit-checking logic."""
+            """Record a completed tool call."""
             call = ToolCall(
                 name=name,
                 arguments={"args": args, "kwargs": kwargs},
@@ -337,29 +424,12 @@ class Intercept:
                 was_intercepted=was_intercepted,
             )
             intercept._calls.append(call)
-
-            # Runtime step enforcement: when no manual record_step() is used,
-            # steps defaults to len(calls), so check the limit here too.
-            if (
-                intercept._max_steps is not None
-                and intercept._step_counter == 0
-                and len(intercept._calls) > intercept._max_steps
-            ):
-                raise InvariantViolation(
-                    invariant="max_steps",
-                    message=(
-                        f"Agent took {len(intercept._calls)} steps, "
-                        f"max allowed is {intercept._max_steps}"
-                    ),
-                    trace=intercept._build_trace(),
-                )
-
             return result
 
         if inspect.iscoroutinefunction(original):
 
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                _enforce_policies(args, kwargs)
+                _before_call(args, kwargs)
                 stub = intercept._stubs.get(name)
                 was_intercepted = stub is not None and stub._mode != "passthrough"
 
@@ -376,7 +446,7 @@ class Intercept:
             return async_wrapper
 
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            _enforce_policies(args, kwargs)
+            _before_call(args, kwargs)
             stub = intercept._stubs.get(name)
             was_intercepted = stub is not None and stub._mode != "passthrough"
 
@@ -423,7 +493,9 @@ class Intercept:
 
         # Register with the invariant sessions of the running test (if any) and
         # ingest the runtime limits their invariants request.
+        self._tripped = None
         limits = register_intercept(self)
+        self._sessions = tuple(s for s in active_sessions() if self in s.intercepts)
         if "max_steps" in limits:
             self._max_steps = limits["max_steps"]
         if "max_tokens" in limits:
@@ -468,21 +540,35 @@ class Intercept:
                     )
                     raise InterceptError(msg)
 
-    def _adopt(self, invariants: tuple[Invariant, ...], limits: dict[str, int]) -> AdoptedState:
+    def _adopt(
+        self,
+        session: InvariantSession,
+        invariants: tuple[Invariant, ...],
+        limits: dict[str, int],
+    ) -> AdoptedState:
         """Let an invariant session take over this already-open Intercept.
 
         Used for an Intercept that a function-scoped fixture opened before the
         test ran: the trace restarts so the session sees only its own calls,
         and the session's runtime limits and call policies apply, as if the
-        Intercept had been opened inside the session. Returns the previous
-        limits and policies for :meth:`_release`.
+        Intercept had been opened inside the session; a runtime breach is
+        reported to the session. Returns what it changes for :meth:`_release`.
         """
         self._validate_names(dict(self._originals), invariants)
         if not self._taken_over:
             self._taken_over = True
             self._warn_about_setup_calls()
-        saved = (self._max_steps, self._max_tokens, self._max_llm_calls, self._policies)
+        saved = (
+            self._max_steps,
+            self._max_tokens,
+            self._max_llm_calls,
+            self._policies,
+            self._sessions,
+            self._tripped,
+        )
         self._policies = invariants
+        self._sessions = (session,)
+        self._tripped = None
         self._start_time = time.monotonic()
         self._calls.clear()
         self._step_counter = 0
@@ -523,8 +609,19 @@ class Intercept:
         )
 
     def _release(self, saved: AdoptedState) -> None:
-        """Give an adopted Intercept back: put its previous limits and policies back."""
-        self._max_steps, self._max_tokens, self._max_llm_calls, self._policies = saved
+        """Give an adopted Intercept back as it was before the session.
+
+        A breach recorded during the session was already reported to it, so it
+        is not raised again when the fixture closes the Intercept.
+        """
+        (
+            self._max_steps,
+            self._max_tokens,
+            self._max_llm_calls,
+            self._policies,
+            self._sessions,
+            self._tripped,
+        ) = saved
 
     def _restore_tools(self) -> None:
         """Put the original tools back. Safe to call more than once."""
@@ -538,3 +635,12 @@ class Intercept:
         self._restore_tools()
         self._trace = self._build_trace()
         unregister_intercept(self)
+
+        # Surface a runtime breach as an ordinary InvariantViolation, including
+        # when the agent swallowed the abort or failed some other way after it.
+        if isinstance(exc_val, AgentAbort):
+            raise exc_val.violation.with_traceback(exc_tb) from None
+        if self._tripped is not None and (exc_val is None or isinstance(exc_val, Exception)):
+            if exc_val is self._tripped:
+                return
+            raise self._tripped from exc_val

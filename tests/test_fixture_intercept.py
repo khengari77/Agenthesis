@@ -537,6 +537,33 @@ def test_refund(ctx):
         result.stdout.fnmatch_lines(["*InterceptError*names 'refund'*not visible*"])
 
 
+class TestSwallowedBreachOnFixtureIntercept:
+    """A runtime breach through a fixture Intercept fails the test, once."""
+
+    def test_swallowed_abort_still_fails_the_test(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        yield agent
+
+
+@max_steps(1)
+def test_swallows(ctx):
+    try:
+        ctx.tool_search()
+        ctx.tool_search()
+    except BaseException:
+        pass
+""",
+        )
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines(["*InvariantViolation*max_steps*"])
+
+
 class TestSetupCallsWarning:
     """Setup calls stay out of the trace, but running the agent there is flagged."""
 
