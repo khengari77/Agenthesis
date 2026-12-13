@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import functools
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
 
-from agenthesis._context import InvariantSession, get_active_intercept, leaked_state
+from agenthesis._context import InvariantSession, get_active_intercept, snapshot_state
 from agenthesis.intercept import Intercept
-from agenthesis.properties import max_steps, never_calls
+from agenthesis.properties import max_steps, never_calls, output_matches_schema
 from agenthesis.types import AgenthesisError, InvariantViolation
 
 if TYPE_CHECKING:
@@ -82,9 +84,12 @@ class TestNoStaleState:
             ctx.set_step_limit(1)
 
         handler = AgenthesisCallbackHandler()
+        # The old Intercept had a step limit of 1, so two recorded steps would
+        # raise. After exit the callbacks must not reach it at all.
         handler.on_tool_start({"name": "search"}, "q")
         handler.on_tool_start({"name": "search"}, "q")
-        assert ctx.trace.steps == 0
+        assert ctx._step_counter == 0
+        assert ctx.calls == []
 
 
 class TestSessionScoping:
@@ -115,7 +120,7 @@ class TestSessionScoping:
                 agent.tool_search()
 
         run_test()
-        assert leaked_state() == ((), ())
+        assert snapshot_state() == ((), ())
         assert get_active_intercept() is None
 
     def test_stacked_decorators_share_one_session(self) -> None:
@@ -213,3 +218,164 @@ class TestInterceptStack:
                 pass
             assert inner.intercepts == [ctx]
         assert outer.intercepts == [ctx]
+
+
+class TestWiderScopedFixtures:
+    """Review of #15, item 1: the plugin must not tear down another fixture's Intercept."""
+
+    @pytest.mark.parametrize("scope", ["module", "class", "session"])
+    def test_intercept_held_by_a_wider_fixture_stays_stubbed(
+        self, pytester: pytest.Pytester, scope: str
+    ) -> None:
+        pytester.makepyfile(
+            f"""
+            import pytest
+            from agenthesis import Intercept
+
+            SIDE_EFFECTS = []
+
+            class Agent:
+                def tool_refund(self):
+                    SIDE_EFFECTS.append("REAL REFUND EXECUTED")
+                    return "REAL"
+
+            AGENT = Agent()
+
+            @pytest.fixture(scope="{scope}")
+            def stubbed():
+                with Intercept(AGENT) as c:
+                    c.on("refund").respond("STUBBED")
+                    yield c
+
+            class TestRefunds:
+                def test_one(self, stubbed):
+                    assert AGENT.tool_refund() == "STUBBED", SIDE_EFFECTS
+
+                def test_two(self, stubbed):
+                    assert AGENT.tool_refund() == "STUBBED", SIDE_EFFECTS
+            """
+        )
+        result = pytester.runpytest("-p", "no:cacheprovider")
+        result.assert_outcomes(passed=2)
+
+    def test_a_leak_next_to_a_module_fixture_is_still_caught(
+        self, pytester: pytest.Pytester
+    ) -> None:
+        pytester.makepyfile(
+            """
+            import pytest
+            from agenthesis import Intercept
+
+            class Agent:
+                def tool_refund(self):
+                    return "REAL"
+
+            HELD, LEAKY = Agent(), Agent()
+
+            @pytest.fixture(scope="module")
+            def stubbed():
+                with Intercept(HELD) as c:
+                    c.on("refund").respond("STUBBED")
+                    yield c
+
+            def test_leaks(stubbed):
+                Intercept(LEAKY).__enter__()
+
+            def test_held_one_still_stubbed(stubbed):
+                assert HELD.tool_refund() == "STUBBED"
+                assert LEAKY.tool_refund() == "REAL"
+            """
+        )
+        result = pytester.runpytest("-p", "no:cacheprovider")
+        result.assert_outcomes(passed=2, errors=1)
+        result.stdout.fnmatch_lines(["*1 open Intercept(s)*"])
+
+
+class _SearchAgent:
+    def tool_search(self) -> str:
+        return "results"
+
+    def tool_refund(self) -> str:
+        return "refunded"
+
+
+def _two_searches() -> None:
+    agent = _SearchAgent()
+    with Intercept(agent):
+        agent.tool_search()
+        agent.tool_search()
+
+
+class TestDecoratingNeverMutates:
+    """Review of #15, item 2: decorating a function must not change it."""
+
+    def test_decorating_a_runner_returns_a_new_object(self) -> None:
+        safe_run = never_calls("refund")(_two_searches)
+        strict_run = max_steps(1)(safe_run)
+
+        assert strict_run is not safe_run
+        safe_run()  # still only checks never_calls, so 2 steps are fine
+        with pytest.raises(InvariantViolation, match="max_steps"):
+            strict_run()
+
+    def test_a_wraps_decorator_in_between_keeps_invariants_apart(self) -> None:
+        def log_calls(fn):  # type: ignore[no-untyped-def]
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):  # type: ignore[no-untyped-def]
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        inner = never_calls("refund")(_two_searches)
+        outer = max_steps(1)(log_calls(inner))
+
+        inner()  # max_steps(1) belongs to outer only
+        with pytest.raises(InvariantViolation, match="max_steps"):
+            outer()
+
+    def test_a_retry_decorator_cannot_swallow_an_outer_violation(self) -> None:
+        agent = _SearchAgent()
+        attempts: list[int] = []
+
+        def retry_once(fn):  # type: ignore[no-untyped-def]
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):  # type: ignore[no-untyped-def]
+                try:
+                    return fn(*args, **kwargs)
+                except InvariantViolation:
+                    return fn(*args, **kwargs)
+
+            return wrapper
+
+        @never_calls("refund")  # checks the whole retried run
+        @retry_once
+        @max_steps(10)
+        def flaky() -> None:
+            attempts.append(1)
+            with Intercept(agent):
+                if len(attempts) == 1:
+                    agent.tool_refund()
+                else:
+                    agent.tool_search()
+
+        with pytest.raises(InvariantViolation, match="never_calls"):
+            flaky()
+
+
+class TestSchemaNeedsJsonschemaUpFront:
+    """Review of #15, item 4: a missing jsonschema fails before the agent runs."""
+
+    def test_missing_jsonschema_fails_when_the_decorator_is_applied(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+        ran: list[str] = []
+
+        with pytest.raises(ImportError, match=r"agenthesis\[json\]"):
+
+            @output_matches_schema({"type": "object"})
+            def run_agent() -> str:
+                ran.append("agent ran")
+                return "{}"
+
+        assert ran == []

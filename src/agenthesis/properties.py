@@ -34,6 +34,10 @@ R = TypeVar("R")
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
 # A one-item list on each runner counting how many times it ran (examples).
 _RUNS_ATTR = "__agenthesis_runs__"
+# Set to the runner itself. functools.wraps copies attributes onto other
+# wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
+# from a user decorator that merely copied a runner's attributes.
+_RUNNER_ATTR = "__agenthesis_runner__"
 
 _MARKDOWN_JSON_RE = re.compile(
     r"^\s*```[a-zA-Z]*\s*\n(.*?)\n\s*```\s*$",
@@ -68,6 +72,7 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
 
     setattr(runner, _INVARIANTS_ATTR, invariants)
     setattr(runner, _RUNS_ATTR, runs)
+    setattr(runner, _RUNNER_ATTR, runner)
     return runner
 
 
@@ -78,25 +83,31 @@ def _is_hypothesis_test(fn: Any) -> bool:
 def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     """Attach an invariant so that it is evaluated once per test run.
 
-    - fn already has a runner: add the invariant to it.
-    - fn is a Hypothesis test (the decorator sits above ``@given``): install the
+    The function passed in, and any runner it already has, is never changed:
+
+    - fn is an invariant runner: return a new runner over the same function
+      with a copy of its invariants plus this one, so stacked decorators
+      share one session.
+    - fn is a Hypothesis test (the decorator sits above ``@given``): install a
       runner around Hypothesis's inner test, so the invariant is checked inside
       every example and a violation becomes a normal failing, shrinkable
-      example. Decorator order therefore does not matter.
-    - otherwise: wrap fn in a new runner.
+      example. Decorator order therefore does not matter. An existing inner
+      runner is replaced by a new one with a copied list, never appended to.
+    - otherwise, including a user decorator that copied a runner's attributes
+      with ``functools.wraps``: wrap fn in a runner of its own.
     """
-    existing = getattr(fn, _INVARIANTS_ATTR, None)
-    if isinstance(existing, list):
-        existing.append(invariant)
-        return fn
+    if getattr(fn, _RUNNER_ATTR, None) is fn:
+        inner_fn: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
+        return _make_runner(inner_fn, [*getattr(fn, _INVARIANTS_ATTR), invariant])
 
     if _is_hypothesis_test(fn):
-        inner = fn.hypothesis.inner_test  # type: ignore[attr-defined]
-        inner_existing = getattr(inner, _INVARIANTS_ATTR, None)
-        if isinstance(inner_existing, list):
-            inner_existing.append(invariant)
+        inner: Any = fn.hypothesis.inner_test  # type: ignore[attr-defined]
+        if getattr(inner, _RUNNER_ATTR, None) is not inner:
+            runner = _make_runner(inner, [invariant])
         else:
-            fn.hypothesis.inner_test = _make_runner(inner, [invariant])  # type: ignore[attr-defined]
+            invariants = [*getattr(inner, _INVARIANTS_ATTR), invariant]
+            runner = _make_runner(getattr(inner, "__wrapped__"), invariants)  # noqa: B009
+        fn.hypothesis.inner_test = runner  # type: ignore[attr-defined]
         return fn
 
     wrapped = getattr(fn, "__wrapped__", None)
@@ -314,21 +325,28 @@ class _MaxTokenCost(Invariant):
                 )
 
 
+def _require_jsonschema() -> Any:
+    try:
+        import jsonschema
+    except ImportError as e:
+        msg = (
+            "jsonschema is required for output_matches_schema. "
+            "Install with: pip install agenthesis[json]"
+        )
+        raise ImportError(msg) from e
+    return jsonschema
+
+
 class _OutputMatchesSchema(Invariant):
     name = "output_matches_schema"
 
     def __init__(self, schema: dict[str, Any]) -> None:
+        # Fail when the decorator is applied, before any agent (and LLM call) runs.
+        _require_jsonschema()
         self.schema = schema
 
     def check(self, session: InvariantSession, result: Any) -> None:
-        try:
-            import jsonschema
-        except ImportError as e:
-            msg = (
-                "jsonschema is required for output_matches_schema. "
-                "Install with: pip install agenthesis[json]"
-            )
-            raise ImportError(msg) from e
+        jsonschema = _require_jsonschema()
 
         output = _output_of(result)
         try:

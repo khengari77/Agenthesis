@@ -49,7 +49,7 @@ class TestMaxSteps:
 
 
     def test_runtime_abort_via_decorator(self, agent: DummyAgent) -> None:
-        """Verify that @max_steps aborts during execution via pending limits."""
+        """Verify that @max_steps aborts during execution, at the call that breaks it."""
         call_count = 0
 
         @max_steps(1)
@@ -68,7 +68,7 @@ class TestMaxSteps:
 
 
     def test_multi_agent_limits_apply_to_all(self, agent: DummyAgent) -> None:
-        """Verify that pending limits apply to all Intercept contexts in the same test."""
+        """Verify that the session's limits apply to every Intercept opened in the test."""
         from agenthesis._testing import DummyAgent
 
         agent_b = DummyAgent()
