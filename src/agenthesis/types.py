@@ -151,3 +151,7 @@ class NondeterministicAgentError(AgenthesisError):
 
 class LiveEvaluationError(AgenthesisError, AssertionError):
     """An ``ah.live`` test passed less often than its ``min_pass`` threshold."""
+
+
+class AgenthesisWarning(UserWarning):
+    """Warned when a test is set up so that something goes unchecked."""

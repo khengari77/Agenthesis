@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import threading
 import time
+import warnings
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from agenthesis._context import (
@@ -15,6 +16,7 @@ from agenthesis._context import (
 )
 from agenthesis.types import (
     AgentAbort,
+    AgenthesisWarning,
     AgentTrace,
     InterceptError,
     InvariantViolation,
@@ -246,6 +248,9 @@ class Intercept:
         self._sessions: tuple[InvariantSession, ...] = ()
         self._tripped: InvariantViolation | None = None
         self._llm_instrumented: bool = False
+        # Set once an invariant session has taken this Intercept over since it
+        # was entered, so only the first takeover looks at setup calls.
+        self._taken_over: bool = False
 
     def on(self, tool_name: str) -> ToolStub:
         """Configure stub behavior for a named tool.
@@ -542,6 +547,7 @@ class Intercept:
         # An Intercept can be reused one ``with`` block after another. Stubs and
         # set_*_limit() calls are configuration and carry over; everything
         # recorded, and the previous test's invariant limits, start fresh.
+        self._taken_over = False
         self._start_time = time.monotonic()
         self._calls.clear()
         self._step_counter = 0
@@ -639,6 +645,9 @@ class Intercept:
         reported to the session. Returns what it changes for :meth:`_release`.
         """
         self._validate_names(dict(self._originals), invariants)
+        if not self._taken_over:
+            self._taken_over = True
+            self._warn_about_setup_calls()
         saved = (
             self._max_steps,
             self._max_tokens,
@@ -663,6 +672,31 @@ class Intercept:
         if "max_llm_calls" in limits:
             self._max_llm_calls = limits["max_llm_calls"]
         return saved
+
+    def _warn_about_setup_calls(self) -> None:
+        """Warn when calls were recorded before the test took this Intercept over.
+
+        Those calls were made during fixture setup. They are left out of the
+        trace on purpose (setup arranges, the test acts), but if the fixture
+        ran the agent, its behaviour would go unchecked without this warning.
+        """
+        tool_calls = len(self._calls)
+        llm_calls = self._llm_call_counter
+        if not tool_calls and not llm_calls:
+            return
+        recorded = ", ".join(
+            f"{count} {kind}"
+            for count, kind in ((tool_calls, "tool call(s)"), (llm_calls, "LLM call(s)"))
+            if count
+        )
+        target = type(self._agent).__name__ if self._agent is not None else "its tools"
+        warnings.warn(
+            f"An Intercept on {target} recorded {recorded} during fixture setup, before the test "
+            "started. Invariants only check what happens in the test, so those calls "
+            "are not checked. Run the agent in the test body, not in the fixture.",
+            AgenthesisWarning,
+            stacklevel=2,
+        )
 
     def _release(self, saved: AdoptedState) -> None:
         """Give an adopted Intercept back as it was before the session.
