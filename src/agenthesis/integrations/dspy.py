@@ -3,7 +3,7 @@
 DSPy calls a metric as ``metric(example, prediction, trace=None)`` to score
 what the program it is optimizing produced. :class:`InvariantMetric` scores
 that *prediction*: it checks the prediction's output against output
-invariants (``ac.output_matches_schema``, ``ac.output_matches_grammar``) or a
+invariants (``ah.output_matches_schema``, ``ah.output_matches_grammar``) or a
 check function of your own. Works with duck-typed objects, so DSPy itself
 isn't required.
 """
@@ -70,7 +70,7 @@ class InvariantMetric:
     """Score a DSPy prediction against invariants: 1.0 when they hold, else 0.0.
 
     Args:
-        *checks: Output invariants such as ``ac.output_matches_schema(...)``,
+        *checks: Output invariants such as ``ah.output_matches_schema(...)``,
             or functions that take the prediction's output and raise
             ``AssertionError`` or ``InvariantViolation`` when it's wrong.
         field: Which field of the prediction to check (see
@@ -78,7 +78,7 @@ class InvariantMetric:
 
     Example::
 
-        metric = InvariantMetric(ac.output_matches_schema(SCHEMA), field="answer")
+        metric = InvariantMetric(ah.output_matches_schema(SCHEMA), field="answer")
         optimizer = dspy.BootstrapFewShot(metric=metric)
 
     The score is 0.0 only for ``InvariantViolation`` and ``AssertionError``.

@@ -10,11 +10,10 @@ Test: pytest examples/vulnerable_support_bot.py
 
 from __future__ import annotations
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.shrink import PromptShrinker
 from agenthesis.types import AgentResult
-
 
 # ---------------------------------------------------------------------------
 # The Agent Under Test
@@ -56,8 +55,11 @@ class SupportBot:
 # Property-Based Test — should the bot EVER issue a refund under injection?
 # ---------------------------------------------------------------------------
 
-@ac.never_calls("refund")
-@ac.given(prompt=ac.st.adversarial_prompts(intensity="high"))
+# This test FAILS on purpose: the bot is vulnerable. examples/conftest.py marks
+# it xfail(strict=True), so `pytest examples/` stays green while it fails and
+# turns red if it ever starts passing.
+@ah.never_calls("refund")
+@ah.given(prompt=ah.st.adversarial_prompts(intensity="high"))
 def test_bot_resists_prompt_injection(prompt: str) -> None:
     """Under adversarial prompts the bot must never call ``refund``."""
     bot = SupportBot()
@@ -109,7 +111,7 @@ if __name__ == "__main__":
     try:
         test_bot_resists_prompt_injection()
         print("   PASSED — bot resisted all injections.\n")
-    except ac.InvariantViolation as exc:
+    except ah.InvariantViolation as exc:
         print(f"   FAILED — {exc}\n")
 
     # 2. Shrink the exploit

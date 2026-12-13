@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.types import AgenthesisError, InvariantViolation
 
@@ -37,7 +37,7 @@ def _body(prompt: str) -> None:
 
 
 def _invariant_above_given() -> Any:
-    @ac.never_calls("transfer")
+    @ah.never_calls("transfer")
     @settings(max_examples=50, database=None)
     @given(prompt=PROMPTS)
     def test(prompt: str) -> None:
@@ -49,7 +49,7 @@ def _invariant_above_given() -> Any:
 def _invariant_below_given() -> Any:
     @settings(max_examples=50, database=None)
     @given(prompt=PROMPTS)
-    @ac.never_calls("transfer")
+    @ah.never_calls("transfer")
     def test(prompt: str) -> None:
         _body(prompt)
 
@@ -78,9 +78,9 @@ class TestDecoratorOrder:
 
 class TestAcGiven:
     def test_invariants_above_ac_given(self) -> None:
-        @ac.max_steps(5)
-        @ac.never_calls("transfer")
-        @ac.given(prompt=PROMPTS)
+        @ah.max_steps(5)
+        @ah.never_calls("transfer")
+        @ah.given(prompt=PROMPTS)
         def test(prompt: str) -> None:
             _body(prompt)
 
@@ -91,9 +91,9 @@ class TestAcGiven:
     def test_mixed_order_shares_one_runner(self) -> None:
         sessions: list[int] = []
 
-        @ac.max_steps(5)
-        @ac.given(prompt=st.just("hello"))
-        @ac.never_calls("transfer")
+        @ah.max_steps(5)
+        @ah.given(prompt=st.just("hello"))
+        @ah.never_calls("transfer")
         def test(prompt: str) -> None:
             from agenthesis._context import active_sessions
 
@@ -105,13 +105,13 @@ class TestAcGiven:
         assert set(sessions) == {1}
 
     def test_passing_run_passes_in_both_orders(self) -> None:
-        @ac.never_calls("transfer")
-        @ac.given(prompt=st.sampled_from(["hello", "balance"]))
+        @ah.never_calls("transfer")
+        @ah.given(prompt=st.sampled_from(["hello", "balance"]))
         def above(prompt: str) -> None:
             _body(prompt)
 
-        @ac.given(prompt=st.sampled_from(["hello", "balance"]))
-        @ac.never_calls("transfer")
+        @ah.given(prompt=st.sampled_from(["hello", "balance"]))
+        @ah.never_calls("transfer")
         def below(prompt: str) -> None:
             _body(prompt)
 
@@ -119,8 +119,8 @@ class TestAcGiven:
         below()
 
     def test_each_example_gets_its_own_trace(self) -> None:
-        @ac.max_steps(1)
-        @ac.given(prompt=st.sampled_from(["hello", "balance"]))
+        @ah.max_steps(1)
+        @ah.given(prompt=st.sampled_from(["hello", "balance"]))
         def test(prompt: str) -> None:
             _body(prompt)  # one tool call per example; would exceed 1 if traces merged
 
@@ -143,7 +143,7 @@ class TestOtherDecoratorsAroundGiven:
         def test(prompt: str) -> None:
             _body(prompt)
 
-        wrapped = ac.never_calls("transfer")(passthrough(test))
+        wrapped = ah.never_calls("transfer")(passthrough(test))
         with pytest.raises(InvariantViolation) as excinfo:
             wrapped()
         assert _has_failing_example(excinfo.value)
@@ -159,4 +159,4 @@ class TestOtherDecoratorsAroundGiven:
         opaque.__wrapped__ = test  # type: ignore[attr-defined]
 
         with pytest.raises(AgenthesisError, match="directly above or below @given"):
-            ac.never_calls("transfer")(opaque)
+            ah.never_calls("transfer")(opaque)

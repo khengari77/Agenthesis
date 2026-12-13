@@ -13,6 +13,5 @@ venv/
 .agenthesis/
 .mypy_cache/
 .ruff_cache/
-uv.lock
 *.so
 .DS_Store

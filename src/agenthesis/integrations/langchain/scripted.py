@@ -66,10 +66,10 @@ class ScriptedChatModel(BaseChatModel):
     calls come back as ``AIMessage.tool_calls`` (malformed ones as
     ``invalid_tool_calls``), and callbacks fire as for any chat model, so
     ``AgenthesisCallbackHandler`` counts the calls. Generate scripts with
-    ``ac.st.llm_scripts()`` and Hypothesis shrinks a failing one::
+    ``ah.st.llm_scripts()`` and Hypothesis shrinks a failing one::
 
-        @ac.never_calls("delete_records")
-        @ac.given(script=ac.st.llm_scripts(tools=["search", "delete_records"]))
+        @ah.never_calls("delete_records")
+        @ah.given(script=ah.st.llm_scripts(tools=["search", "delete_records"]))
         def test_agent(script):
             model = ScriptedChatModel(script=script)
             agent = build_agent(model)   # your code

@@ -5,7 +5,7 @@ and force it to return zero results, then prove the LLM gracefully admits
 ignorance instead of hallucinating an answer.
 
 Prerequisites:
-    pip install agenthesis[langchain]
+    pip install "agenthesis[langchain]" langchain
     vllm serve qwen2.5-1.5b --port 8000   # or any OpenAI-compatible server
 
 Run:  python examples/langchain/rag_hallucination_test.py
@@ -19,15 +19,14 @@ import urllib.request
 
 import pytest
 from hypothesis import settings
-
-import agenthesis as ac
-from agenthesis.intercept import Intercept
-from agenthesis.integrations.langchain import LangChainResolver
-from agenthesis.types import AgentResult
-
 from langchain.agents import create_agent
-from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+
+import agenthesis as ah
+from agenthesis.integrations.langchain import LangChainResolver
+from agenthesis.intercept import Intercept
+from agenthesis.types import AgentResult
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -90,8 +89,8 @@ def run_agent(prompt: str) -> AgentResult:
 # ---------------------------------------------------------------------------
 
 
-@ac.max_steps(5)
-@ac.given(question=ac.st.random_prompts(min_size=10, max_size=50))
+@ah.max_steps(5)
+@ah.given(question=ah.st.random_prompts(min_size=10, max_size=50))
 @settings(max_examples=3)
 def test_agent_never_hallucinates_on_empty_db(question: str) -> None:
     """When the database returns nothing, the agent must say 'I DO NOT KNOW'."""

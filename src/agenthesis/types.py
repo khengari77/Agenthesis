@@ -143,14 +143,14 @@ class CassetteMiss(AgenthesisError):  # noqa: N818
 class NondeterministicAgentError(AgenthesisError):
     """Hypothesis replayed an input and the test didn't fail the same way.
 
-    Raised by ``ac.given`` in place of Hypothesis's ``FlakyFailure``. The agent
+    Raised by ``ah.given`` in place of Hypothesis's ``FlakyFailure``. The agent
     (usually a live model) isn't deterministic, so Hypothesis can't confirm or
     shrink the failure. The original error is chained as ``__cause__``.
     """
 
 
 class LiveEvaluationError(AgenthesisError, AssertionError):
-    """An ``ac.live`` test passed less often than its ``min_pass`` threshold."""
+    """An ``ah.live`` test passed less often than its ``min_pass`` threshold."""
 
 
 class AgenthesisWarning(UserWarning):

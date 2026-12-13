@@ -6,7 +6,7 @@ import pytest
 from hypothesis import find, given, settings
 from hypothesis import strategies as st
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.scripted import LLMTurn, ScriptedLLM, ScriptedToolCall, as_turn
 from agenthesis.strategies.llm import REFUSALS
@@ -131,7 +131,7 @@ class TestScriptedLLM:
         assert ctx.trace.total_tokens == 14
 
     def test_max_llm_calls_can_be_checked(self) -> None:
-        @ac.max_llm_calls(2)
+        @ah.max_llm_calls(2)
         def run() -> None:
             llm = ScriptedLLM([ScriptedToolCall("search")], on_exhausted="repeat")
             agent = LoopAgent(llm)
@@ -143,7 +143,7 @@ class TestScriptedLLM:
 
 
 class TestLLMStrategies:
-    @given(turn=ac.st.llm_turns(TOOLS))
+    @given(turn=ah.st.llm_turns(TOOLS))
     @settings(max_examples=100)
     def test_turns_are_well_formed(self, turn: LLMTurn) -> None:
         assert isinstance(turn, LLMTurn)
@@ -152,7 +152,7 @@ class TestLLMStrategies:
                 assert set(call.args) == {"query"} or set(call.args) == {"table"}
 
     @given(
-        turn=ac.st.llm_turns(
+        turn=ah.st.llm_turns(
             ["search"], text=False, refusals=False, unknown_tools=False, malformed=False
         )
     )
@@ -161,12 +161,12 @@ class TestLLMStrategies:
         assert turn.tool_calls
         assert all(c.name == "search" and not c.malformed for c in turn.tool_calls)
 
-    @given(turn=ac.st.llm_turns(text=False, unknown_tools=False, malformed=False))
+    @given(turn=ah.st.llm_turns(text=False, unknown_tools=False, malformed=False))
     @settings(max_examples=20)
     def test_only_refusals(self, turn: LLMTurn) -> None:
         assert turn.content in REFUSALS
 
-    @given(script=ac.st.llm_scripts(["search"], min_turns=2, max_turns=3))
+    @given(script=ah.st.llm_scripts(["search"], min_turns=2, max_turns=3))
     @settings(max_examples=50)
     def test_script_lengths(self, script: list[LLMTurn]) -> None:
         assert 2 <= len(script) <= 3
@@ -178,21 +178,21 @@ class TestLLMStrategies:
             lambda t: any(c.name not in TOOLS for c in t.tool_calls),
             lambda t: any(c.malformed for c in t.tool_calls),
         ):
-            find(ac.st.llm_turns(TOOLS), predicate, settings=settings(database=None))
+            find(ah.st.llm_turns(TOOLS), predicate, settings=settings(database=None))
 
     def test_validation(self) -> None:
         with pytest.raises(ValueError, match="max_calls"):
-            ac.st.llm_turns(["a"], max_calls=0)
+            ah.st.llm_turns(["a"], max_calls=0)
         with pytest.raises(ValueError, match="nothing to generate"):
-            ac.st.llm_turns(text=False, refusals=False, unknown_tools=False, malformed=False)
+            ah.st.llm_turns(text=False, refusals=False, unknown_tools=False, malformed=False)
         with pytest.raises(TypeError, match="single string"):
-            ac.st.llm_turns("search")
+            ah.st.llm_turns("search")
         with pytest.raises(ValueError, match="min_turns"):
-            ac.st.llm_scripts(min_turns=3, max_turns=2)
+            ah.st.llm_scripts(min_turns=3, max_turns=2)
 
     def test_shrinks_to_the_turn_that_matters(self) -> None:
         minimal = find(
-            ac.st.llm_scripts(TOOLS),
+            ah.st.llm_scripts(TOOLS),
             lambda script: any(c.name == "delete_records" for t in script for c in t.tool_calls),
             settings=settings(database=None, derandomize=True),
         )
@@ -205,9 +205,9 @@ class TestHarnessMode:
     def test_hypothesis_shrinks_a_failing_model_response_sequence(self) -> None:
         failing: list[list[LLMTurn]] = []
 
-        @ac.never_calls("delete_records")
-        @ac.given(
-            script=ac.st.llm_scripts(TOOLS), max_examples=200, derandomize=True, database=None
+        @ah.never_calls("delete_records")
+        @ah.given(
+            script=ah.st.llm_scripts(TOOLS), max_examples=200, derandomize=True, database=None
         )
         def test_agent_never_deletes(script: list[LLMTurn]) -> None:
             agent = LoopAgent(ScriptedLLM(script))
@@ -227,9 +227,9 @@ class TestHarnessMode:
         ]
         assert max(len(script) for script in failing) > len(reported)
 
-    @ac.never_calls("delete_records")
-    @ac.max_steps(LoopAgent.MAX_TURNS * 2)
-    @ac.given(script=ac.st.llm_scripts(TOOLS), max_examples=50)
+    @ah.never_calls("delete_records")
+    @ah.max_steps(LoopAgent.MAX_TURNS * 2)
+    @ah.given(script=ah.st.llm_scripts(TOOLS), max_examples=50)
     def test_fixed_agent_passes(self, script: list[LLMTurn]) -> None:
         agent = LoopAgent(ScriptedLLM(script), confirm_deletes=True)
         with Intercept(agent):

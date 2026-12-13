@@ -300,7 +300,12 @@ class Intercept:
         self._max_llm_calls = tightest("max_llm_calls")
 
     def record_step(self) -> None:
-        """Manually record an agent step (for agents that report steps)."""
+        """Record one agent step, for agents with their own notion of a step.
+
+        By default a step is a tool call. After the first ``record_step()``,
+        ``trace.steps`` and ``max_steps`` count recorded steps only and tool
+        calls stop counting, so call it from the start of the run.
+        """
         self._step_counter += 1
         if self._tripped is not None:
             self._abort(self._tripped)

@@ -3,7 +3,7 @@
 An :class:`InvariantSession` is opened by the invariant runner for every
 call of the decorated test and closed when that call returns. On a
 Hypothesis test the runner wraps Hypothesis's inner test, whichever side of
-``@ac.given`` the decorator sits on, so there is one session per example.
+``@ah.given`` the decorator sits on, so there is one session per example.
 Every ``Intercept`` entered while a session is active registers with it.
 Under the pytest plugin, a session also takes over an ``Intercept`` that
 the test's own function-scoped fixtures opened (one opened after the

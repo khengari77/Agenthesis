@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.properties import max_llm_calls, max_steps
 from agenthesis.types import AgentAbort, InvariantViolation
@@ -144,7 +144,7 @@ class TestAbortIsNotSwallowed:
 
 class TestHypothesisStillShrinks:
     def test_breach_is_a_hypothesis_failing_example(self) -> None:
-        @ac.max_steps(3)
+        @ah.max_steps(3)
         @settings(max_examples=50, database=None)
         @given(n=st.integers(min_value=0, max_value=20))
         def run_test(n: int) -> None:

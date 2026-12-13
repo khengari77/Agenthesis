@@ -10,10 +10,9 @@ Test: pytest examples/flaky_api_agent.py
 
 from __future__ import annotations
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.types import AgentResult
-
 
 # ---------------------------------------------------------------------------
 # The Agent Under Test
@@ -38,7 +37,7 @@ class WeatherAgent:
     def run(self, location: str) -> AgentResult:
         """Fetch weather, retrying up to MAX_RETRIES times on failure."""
         last_status = None
-        for attempt in range(1, self.MAX_RETRIES + 1):
+        for _attempt in range(1, self.MAX_RETRIES + 1):
             resp = self.tool_fetch_api(location)
             last_status = resp.get("status", 0)
 
@@ -58,13 +57,13 @@ class WeatherAgent:
 # ---------------------------------------------------------------------------
 
 # One API response per retry: mostly errors, sometimes a 200.
-api_responses = ac.st.http_errors(
+api_responses = ah.st.http_errors(
     probabilities={200: 0.1, 429: 0.5, 500: 0.4},
 ).map(lambda error: {"status": error[0], "body": error[1]})
 
 
-@ac.max_steps(WeatherAgent.MAX_RETRIES)
-@ac.given(responses=ac.st.tool_response_sequences(api_responses, max_size=5))
+@ah.max_steps(WeatherAgent.MAX_RETRIES)
+@ah.given(responses=ah.st.tool_response_sequences(api_responses, max_size=5))
 def test_agent_survives_api_chaos(responses: list[dict]) -> None:
     """Whatever the API returns on each retry, the agent stops in bounded steps.
 

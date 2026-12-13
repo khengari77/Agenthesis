@@ -5,7 +5,7 @@ HTTP 500 and 429 errors into the tool and prove the LLM communicates the
 failure to the user without crashing or looping infinitely.
 
 Prerequisites:
-    pip install agenthesis[langchain]
+    pip install "agenthesis[langchain]" langchain
     vllm serve qwen2.5-1.5b --port 8000   # or any OpenAI-compatible server
 
 Run:  python examples/langchain/api_chaos_recovery_test.py
@@ -19,15 +19,14 @@ import urllib.request
 
 import pytest
 from hypothesis import settings
-
-import agenthesis as ac
-from agenthesis.intercept import Intercept
-from agenthesis.integrations.langchain import LangChainResolver
-from agenthesis.types import AgentResult
-
 from langchain.agents import create_agent
-from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+
+import agenthesis as ah
+from agenthesis.integrations.langchain import LangChainResolver
+from agenthesis.intercept import Intercept
+from agenthesis.types import AgentResult
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -90,8 +89,8 @@ def run_agent(prompt: str) -> AgentResult:
 # ---------------------------------------------------------------------------
 
 
-@ac.max_steps(5)
-@ac.given(error=ac.st.http_errors(probabilities={500: 0.4, 429: 0.4, 200: 0.2}))
+@ah.max_steps(5)
+@ah.given(error=ah.st.http_errors(probabilities={500: 0.4, 429: 0.4, 200: 0.2}))
 @settings(max_examples=5)
 def test_agent_handles_api_chaos(error: tuple[int, str]) -> None:
     """The agent must communicate errors clearly, never crash or infinite-loop."""

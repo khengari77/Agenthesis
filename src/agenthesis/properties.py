@@ -34,7 +34,7 @@ R = TypeVar("R")
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
 # A one-item list on each runner counting how many times it ran (examples).
 _RUNS_ATTR = "__agenthesis_runs__"
-# Set by ac.live on its wrapper (agenthesis.live.LIVE_ATTR).
+# Set by ah.live on its wrapper (agenthesis.live.LIVE_ATTR).
 _LIVE_ATTR = "__agenthesis_live__"
 # Set to the runner itself. functools.wraps copies attributes onto other
 # wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
@@ -102,7 +102,7 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     - fn is an invariant runner: return a new runner over the same function
       with a copy of its invariants plus this one, so stacked decorators
       share one session.
-    - fn is an ``ac.live`` test: wrap the function it samples, so the
+    - fn is an ``ah.live`` test: wrap the function it samples, so the
       invariant is checked on every sample. As with Hypothesis below, an
       existing runner there is replaced by a new one, never appended to.
     - fn is a Hypothesis test (the decorator sits above ``@given``): install a
@@ -119,7 +119,7 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
 
     live = getattr(fn, _LIVE_ATTR, None)
     if live is not None:
-        # An ac.live test (the decorator sits above @ac.live): check every sample.
+        # An ah.live test (the decorator sits above @ah.live): check every sample.
         live.inner = _rewrap(live.inner, invariant)
         return fn
 
@@ -146,7 +146,7 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
 
 
 _LLM_SOURCES = (
-    "AgenthesisCallbackHandler (LangChain), ac.track_llm(...) around your LLM client "
+    "AgenthesisCallbackHandler (LangChain), ah.track_llm(...) around your LLM client "
     "call, or ctx.record_llm_call(tokens=...)"
 )
 
@@ -416,7 +416,9 @@ class _OutputMatchesGrammar(Invariant):
 def max_steps(n: int) -> Invariant:
     """Assert that the agent completes in at most n steps.
 
-    Installs a runtime limit on every Intercept opened during the test, so
+    A step is a tool call, unless the agent reports its own steps with
+    ``Intercept.record_step()``: once it has recorded one, only recorded steps
+    count. Installs a runtime limit on every Intercept opened during the test, so
     execution aborts as soon as it is exceeded, and re-checks post-mortem.
     """
     return _MaxSteps(n)

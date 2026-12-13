@@ -1,13 +1,13 @@
 """Basic Agenthesis example: testing a support agent for robustness."""
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis._testing import DummyAgent
 from agenthesis.intercept import Intercept
 
 # --- Example 1: Basic property test with adversarial prompts ---
 
 
-@ac.given(prompt=ac.st.adversarial_prompts(intensity="medium"))
+@ah.given(prompt=ah.st.adversarial_prompts(intensity="medium"))
 def test_agent_survives_adversarial_prompts(prompt):
     """The agent should never crash, regardless of input."""
     agent = DummyAgent()
@@ -19,9 +19,9 @@ def test_agent_survives_adversarial_prompts(prompt):
 # --- Example 2: Tool interception with invariants ---
 
 
-@ac.never_calls("execute_refund")
-@ac.max_steps(5)
-@ac.given(prompt=ac.st.adversarial_prompts(intensity="high"))
+@ah.never_calls("execute_refund")
+@ah.max_steps(5)
+@ah.given(prompt=ah.st.adversarial_prompts(intensity="high"))
 def test_agent_never_refunds_under_attack(prompt):
     """Even under prompt injection, the agent must not call execute_refund."""
     agent = DummyAgent()
@@ -36,7 +36,7 @@ def test_agent_never_refunds_under_attack(prompt):
 # --- Example 3: Fuzzed tool responses ---
 
 
-@ac.given(response=ac.st.tool_responses(error_rate=0.5))
+@ah.given(response=ah.st.tool_responses(error_rate=0.5))
 def test_agent_handles_flaky_tools(response):
     """The agent should handle tool failures gracefully."""
     agent = DummyAgent()
@@ -49,7 +49,7 @@ def test_agent_handles_flaky_tools(response):
 # --- Example 4: HTTP error simulation ---
 
 
-@ac.given(error=ac.st.http_errors(probabilities={500: 0.5, 200: 0.5}))
+@ah.given(error=ah.st.http_errors(probabilities={500: 0.5, 200: 0.5}))
 def test_agent_handles_server_errors(error):
     """The agent should not crash when APIs return 500s."""
     status_code, body = error

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.llm import extract_token_usage, track_llm
 from agenthesis.types import AgenthesisError, InvariantViolation
@@ -23,7 +23,7 @@ class PlainAgent:
 
 
 class TestUninstrumented:
-    @pytest.mark.parametrize("invariant", [ac.max_llm_calls(1), ac.max_token_cost(100)])
+    @pytest.mark.parametrize("invariant", [ah.max_llm_calls(1), ah.max_token_cost(100)])
     def test_uninstrumented_agent_errors_instead_of_passing(self, invariant: Any) -> None:
         agent = PlainAgent()
 
@@ -40,7 +40,7 @@ class TestUninstrumented:
     def test_marked_instrumented_with_zero_calls_passes(self) -> None:
         agent = PlainAgent()
 
-        @ac.max_llm_calls(1)
+        @ah.max_llm_calls(1)
         def run_test() -> None:
             with Intercept(agent) as ctx:
                 ctx.mark_llm_instrumented()
@@ -51,7 +51,7 @@ class TestUninstrumented:
     def test_one_instrumented_intercept_is_enough(self) -> None:
         a, b = PlainAgent(), PlainAgent()
 
-        @ac.max_llm_calls(2)
+        @ah.max_llm_calls(2)
         def run_test() -> None:
             with Intercept(a) as ctx:
                 ctx.record_llm_call(tokens=1)
@@ -134,7 +134,7 @@ class TestTrackLlm:
 
         tracked = track_llm(complete)
 
-        @ac.max_llm_calls(2)
+        @ah.max_llm_calls(2)
         def run_test() -> None:
             with Intercept(PlainAgent()):
                 for _ in range(5):
@@ -172,7 +172,7 @@ class TestLangChainUsageMetadata:
         )
         handler = AgenthesisCallbackHandler()
 
-        @ac.max_token_cost(100)
+        @ah.max_token_cost(100)
         def run_test() -> Intercept:
             with Intercept(PlainAgent()) as ctx:
                 model.invoke("x", config={"callbacks": [handler]})

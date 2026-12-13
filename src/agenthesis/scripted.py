@@ -7,8 +7,8 @@ be shrunk. Harness mode swaps the model for a script:
 
 - :class:`LLMTurn` is one model response: text and/or tool calls.
 - :class:`ScriptedLLM` plays a list of turns back, one per call, and reports
-  each call to the active ``Intercept`` like ``ac.track_llm`` does.
-- ``ac.st.llm_scripts()`` generates scripts (tool calls, malformed tool calls,
+  each call to the active ``Intercept`` like ``ah.track_llm`` does.
+- ``ah.st.llm_scripts()`` generates scripts (tool calls, malformed tool calls,
   unknown tools, refusals, plain answers) that Hypothesis can shrink to the
   shortest sequence of model responses that breaks the agent.
 
@@ -178,10 +178,10 @@ class ScriptedLLM:
 
     Example::
 
-        @ac.max_steps(5)
-        @ac.given(script=ac.st.llm_scripts(tools=["search", "delete_records"]))
+        @ah.max_steps(5)
+        @ah.given(script=ah.st.llm_scripts(tools=["search", "delete_records"]))
         def test_agent_loop(script):
-            llm = ac.ScriptedLLM(script)
+            llm = ah.ScriptedLLM(script)
             agent = MyAgent(model=llm)
             with Intercept(agent):
                 agent.run("hi")

@@ -1,4 +1,4 @@
-"""ac.given explains a nondeterministic agent instead of a raw FlakyFailure (issue #11)."""
+"""ah.given explains a nondeterministic agent instead of a raw FlakyFailure (issue #11)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from hypothesis import given, seed
 from hypothesis import strategies as st
 from hypothesis.errors import FlakyFailure
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.types import NondeterministicAgentError
 
 
@@ -31,7 +31,7 @@ class TestNondeterministicAgent:
     def test_flaky_failure_becomes_a_clear_error(self) -> None:
         model = SampledModel()
 
-        @ac.given(st.text(min_size=1))
+        @ah.given(st.text(min_size=1))
         def test_agent(prompt: str) -> None:
             assert not model.picks_bad_tool(), "agent picked the wrong tool"
 
@@ -40,8 +40,8 @@ class TestNondeterministicAgent:
 
         message = str(excinfo.value)
         assert "isn't deterministic" in message
-        assert "ac.ScriptedLLM" in message
-        assert "@ac.live" in message
+        assert "ah.ScriptedLLM" in message
+        assert "@ah.live" in message
         assert "Hypothesis said:" in message
         assert isinstance(excinfo.value.__cause__, FlakyFailure)
 
@@ -56,7 +56,7 @@ class TestNondeterministicAgent:
             test_agent()
 
     def test_deterministic_failures_are_untouched(self) -> None:
-        @ac.given(st.integers())
+        @ah.given(st.integers())
         def test_agent(n: int) -> None:
             assert n < 10
 
@@ -71,7 +71,7 @@ class TestNondeterministicAgent:
             drawn.append([])
 
             @seed(1234)
-            @ac.given(st.integers(), database=None)
+            @ah.given(st.integers(), database=None)
             def test_agent(n: int) -> None:
                 drawn[-1].append(n)
 
@@ -80,7 +80,7 @@ class TestNondeterministicAgent:
         assert len(drawn[0]) == 10
 
     def test_wrapper_keeps_hypothesis_attributes(self) -> None:
-        @ac.given(st.integers())
+        @ah.given(st.integers())
         def test_agent(n: int) -> None: ...
 
         assert test_agent.is_hypothesis_test  # type: ignore[attr-defined]
