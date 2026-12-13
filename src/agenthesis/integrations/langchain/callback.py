@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from langchain_core.callbacks import BaseCallbackHandler
 
-from agenthesis._context import get_current_intercept
-from agenthesis.types import AgenthesisError, ToolCall
+from agenthesis._context import get_active_intercept
+from agenthesis.types import ToolCall
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -27,10 +27,9 @@ class AgenthesisCallbackHandler(BaseCallbackHandler):
         self._pending_tools: dict[UUID, dict[str, Any]] = {}
 
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
-        try:
-            ctx = get_current_intercept()
-        except AgenthesisError:
-            return  # No active context
+        ctx = get_active_intercept()
+        if ctx is None:
+            return  # No open Intercept: nothing to record into
 
         total_tokens = 0
         if response.llm_output and isinstance(response.llm_output, dict):
@@ -50,10 +49,9 @@ class AgenthesisCallbackHandler(BaseCallbackHandler):
         input_str: str,
         **kwargs: Any,
     ) -> None:
-        try:
-            ctx = get_current_intercept()
-        except AgenthesisError:
-            return  # No active context
+        ctx = get_active_intercept()
+        if ctx is None:
+            return  # No open Intercept: nothing to record into
 
         run_id = kwargs.get("run_id")
         if run_id is not None:
@@ -69,9 +67,8 @@ class AgenthesisCallbackHandler(BaseCallbackHandler):
         self._tool_calls += 1
 
     def on_tool_end(self, output: str, **kwargs: Any) -> None:
-        try:
-            ctx = get_current_intercept()
-        except AgenthesisError:
+        ctx = get_active_intercept()
+        if ctx is None:
             return
 
         run_id = kwargs.get("run_id")

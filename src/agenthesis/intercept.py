@@ -5,15 +5,12 @@ from __future__ import annotations
 import inspect
 import threading
 import time
+import warnings
 from typing import TYPE_CHECKING, Any
 
-from agenthesis._context import (
-    pop_context,
-    push_context,
-    read_pending_limits,
-    record_test_intercept,
-)
+from agenthesis._context import register_intercept, unregister_intercept
 from agenthesis.types import (
+    AgenthesisWarning,
     AgentTrace,
     InterceptError,
     InvariantViolation,
@@ -195,6 +192,10 @@ class Intercept:
         self._max_steps: int | None = None
         self._max_tokens: int | None = None
         self._max_llm_calls: int | None = None
+        self._installed: bool = False
+        # Set once an invariant session has taken this Intercept over since it
+        # was entered, so only the first takeover looks at setup calls.
+        self._taken_over: bool = False
 
     def on(self, tool_name: str) -> ToolStub:
         """Configure stub behavior for a named tool."""
@@ -349,6 +350,7 @@ class Intercept:
         return self._resolver.resolve(self._agent, self._explicit_tools)
 
     def __enter__(self) -> Intercept:
+        self._taken_over = False
         self._start_time = time.monotonic()
         self._calls.clear()
         self._step_counter = 0
@@ -358,31 +360,94 @@ class Intercept:
 
         # Resolve and wrap tools
         tools = self._resolve_tools()
-        for name, fn in tools.items():
-            self._originals[name] = fn
-            wrapped = self._make_wrapper(name, fn)
-            self._resolver.install(self._agent, self._explicit_tools, name, wrapped)
+        self._originals = {}
+        self._installed = True
+        try:
+            for name, fn in tools.items():
+                wrapped = self._make_wrapper(name, fn)
+                self._resolver.install(self._agent, self._explicit_tools, name, wrapped)
+                self._originals[name] = fn
+        except BaseException:
+            # Undo only the tools that were actually installed.
+            self._restore_tools()
+            raise
 
-        push_context(self)
-
-        # Ingest any limits set by invariant decorators before this context opened.
-        # Read (not consume) so that multiple Intercepts in the same test all get the limits.
-        limits = read_pending_limits()
-        if limits:
-            if "max_steps" in limits:
-                self._max_steps = limits["max_steps"]
-            if "max_tokens" in limits:
-                self._max_tokens = limits["max_tokens"]
-            if "max_llm_calls" in limits:
-                self._max_llm_calls = limits["max_llm_calls"]
+        # Register with the invariant sessions of the running test (if any) and
+        # ingest the runtime limits their invariants request.
+        limits = register_intercept(self)
+        if "max_steps" in limits:
+            self._max_steps = limits["max_steps"]
+        if "max_tokens" in limits:
+            self._max_tokens = limits["max_tokens"]
+        if "max_llm_calls" in limits:
+            self._max_llm_calls = limits["max_llm_calls"]
 
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        # Restore original tools
+    def _adopt(self, limits: dict[str, int]) -> tuple[int | None, int | None, int | None]:
+        """Let an invariant session take over this already-open Intercept.
+
+        Used for an Intercept that a function-scoped fixture opened before the
+        test ran: the trace restarts so the session sees only its own calls,
+        and the session's runtime limits apply. Returns the previous limits
+        for :meth:`_release`.
+        """
+        if not self._taken_over:
+            self._taken_over = True
+            self._warn_about_setup_calls()
+        saved = (self._max_steps, self._max_tokens, self._max_llm_calls)
+        self._start_time = time.monotonic()
+        self._calls.clear()
+        self._step_counter = 0
+        self._llm_call_counter = 0
+        self._token_counter = 0
+        self._trace = None
+        if "max_steps" in limits:
+            self._max_steps = limits["max_steps"]
+        if "max_tokens" in limits:
+            self._max_tokens = limits["max_tokens"]
+        if "max_llm_calls" in limits:
+            self._max_llm_calls = limits["max_llm_calls"]
+        return saved
+
+    def _warn_about_setup_calls(self) -> None:
+        """Warn when calls were recorded before the test took this Intercept over.
+
+        Those calls were made during fixture setup. They are left out of the
+        trace on purpose (setup arranges, the test acts), but if the fixture
+        ran the agent, its behaviour would go unchecked without this warning.
+        """
+        tool_calls = len(self._calls)
+        llm_calls = self._llm_call_counter
+        if not tool_calls and not llm_calls:
+            return
+        recorded = ", ".join(
+            f"{count} {kind}"
+            for count, kind in ((tool_calls, "tool call(s)"), (llm_calls, "LLM call(s)"))
+            if count
+        )
+        target = type(self._agent).__name__ if self._agent is not None else "its tools"
+        warnings.warn(
+            f"An Intercept on {target} recorded {recorded} during fixture setup, before the test "
+            "started. Invariants only check what happens in the test, so those calls "
+            "are not checked. Run the agent in the test body, not in the fixture.",
+            AgenthesisWarning,
+            stacklevel=2,
+        )
+
+    def _release(self, saved: tuple[int | None, int | None, int | None]) -> None:
+        """Give an adopted Intercept back: put its previous limits back."""
+        self._max_steps, self._max_tokens, self._max_llm_calls = saved
+
+    def _restore_tools(self) -> None:
+        """Put the original tools back. Safe to call more than once."""
+        if not self._installed:
+            return
+        self._installed = False
         for name, original in self._originals.items():
             self._resolver.restore(self._agent, self._explicit_tools, name, original)
 
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self._restore_tools()
         self._trace = self._build_trace()
-        record_test_intercept(self)
-        pop_context()
+        unregister_intercept(self)

@@ -1,4 +1,12 @@
-"""Invariant decorators for asserting agent behavioral properties."""
+"""Invariants for asserting agent behavioral properties.
+
+Each public factory (``max_steps``, ``never_calls``, ...) returns an
+:class:`Invariant`. An invariant is data: applying it as a decorator attaches
+it to a single runner around the test function. Stacked invariant decorators
+share that runner, so every call of the test gets exactly one
+:class:`~agenthesis._context.InvariantSession` that sees only the
+``Intercept`` contexts opened during that call.
+"""
 
 from __future__ import annotations
 
@@ -7,17 +15,22 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
-from agenthesis._context import (
-    decorator_scope,
-    get_all_test_intercepts,
-)
+from agenthesis._context import InvariantSession
 from agenthesis.types import InvariantViolation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from agenthesis.types import AgentTrace
+
 P = ParamSpec("P")
 R = TypeVar("R")
+
+_INVARIANTS_ATTR = "__agenthesis_invariants__"
+# Set to the runner itself. functools.wraps copies attributes onto other
+# wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
+# from a user decorator that merely copied a runner's attributes.
+_RUNNER_ATTR = "__agenthesis_runner__"
 
 _MARKDOWN_JSON_RE = re.compile(
     r"^\s*```[a-zA-Z]*\s*\n(.*?)\n\s*```\s*$",
@@ -30,244 +43,300 @@ def _strip_markdown_fences(text: str) -> str:
     return match.group(1).strip() if match else text.strip()
 
 
-def max_steps(n: int) -> Callable[[Callable[P, R]], Callable[P, R]]:
+# ---------------------------------------------------------------------------
+# Runner
+# ---------------------------------------------------------------------------
+
+
+def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Callable[P, R]:
+    @functools.wraps(fn)
+    def runner(*args: P.args, **kwargs: P.kwargs) -> R:
+        with InvariantSession(invariants) as session:
+            result = fn(*args, **kwargs)
+            session.finish(result)
+        return result
+
+    setattr(runner, _INVARIANTS_ATTR, invariants)
+    setattr(runner, _RUNNER_ATTR, runner)
+    return runner
+
+
+def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
+    """Return a new runner that checks ``invariant`` as well.
+
+    ``fn`` itself is never changed. When ``fn`` is already an invariant
+    runner, the new runner wraps the same function with a copy of its
+    invariants plus ``invariant``, so stacked decorators share one session.
+    Anything else, including a user decorator that copied a runner's
+    attributes with ``functools.wraps``, is wrapped in a runner of its own.
+    """
+    if getattr(fn, _RUNNER_ATTR, None) is fn:
+        inner: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
+        return _make_runner(inner, [*getattr(fn, _INVARIANTS_ATTR), invariant])
+    return _make_runner(fn, [invariant])
+
+
+def _last_trace(session: InvariantSession) -> AgentTrace | None:
+    return session.intercepts[-1].trace if session.intercepts else None
+
+
+def _output_of(result: Any) -> Any:
+    return result.output if hasattr(result, "output") else result
+
+
+# ---------------------------------------------------------------------------
+# Invariant base
+# ---------------------------------------------------------------------------
+
+
+class Invariant:
+    """A behavioral property checked once per test run.
+
+    Subclasses override :meth:`check` and, for runtime enforcement,
+    :meth:`limits`. Instances are decorators.
+    """
+
+    name: str = "invariant"
+
+    def limits(self) -> dict[str, int]:
+        """Runtime limits to install on every Intercept opened in the session."""
+        return {}
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        """Validate the finished run. Raise InvariantViolation on failure."""
+        raise NotImplementedError
+
+    def __call__(self, fn: Callable[P, R]) -> Callable[P, R]:
+        return _attach(fn, self)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}()"
+
+
+class _MaxSteps(Invariant):
+    name = "max_steps"
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def limits(self) -> dict[str, int]:
+        return {"max_steps": self.n}
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        for ctx in session.require_intercepts(self.name):
+            trace = ctx.trace
+            if trace.steps > self.n:
+                raise InvariantViolation(
+                    invariant=self.name,
+                    message=f"Agent took {trace.steps} steps, max allowed is {self.n}",
+                    trace=trace,
+                )
+
+
+class _NeverCalls(Invariant):
+    name = "never_calls"
+
+    def __init__(self, tool_name: str) -> None:
+        self.tool_name = tool_name
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        for ctx in session.require_intercepts(self.name):
+            trace = ctx.trace
+            forbidden = [tc for tc in trace.tool_calls if tc.name == self.tool_name]
+            if forbidden:
+                raise InvariantViolation(
+                    invariant=self.name,
+                    message=(
+                        f"Tool '{self.tool_name}' was called {len(forbidden)} time(s), "
+                        f"but should never be called"
+                    ),
+                    trace=trace,
+                )
+
+
+class _RequiresBefore(Invariant):
+    name = "requires_before"
+
+    def __init__(self, tool_a: str, tool_b: str) -> None:
+        self.tool_a = tool_a
+        self.tool_b = tool_b
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        for ctx in session.require_intercepts(self.name):
+            trace = ctx.trace
+            names = [tc.name for tc in trace.tool_calls]
+            if self.tool_b in names:
+                b_index = names.index(self.tool_b)
+                if self.tool_a not in names[:b_index]:
+                    raise InvariantViolation(
+                        invariant=self.name,
+                        message=(
+                            f"Tool '{self.tool_a}' must be called before '{self.tool_b}', "
+                            f"but call order was: {names}"
+                        ),
+                        trace=trace,
+                    )
+
+
+class _MaxLlmCalls(Invariant):
+    name = "max_llm_calls"
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def limits(self) -> dict[str, int]:
+        return {"max_llm_calls": self.n}
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        for ctx in session.require_intercepts(self.name):
+            trace = ctx.trace
+            if trace.llm_calls > self.n:
+                raise InvariantViolation(
+                    invariant=self.name,
+                    message=f"Agent made {trace.llm_calls} LLM calls, max allowed is {self.n}",
+                    trace=trace,
+                )
+
+
+class _MaxTokenCost(Invariant):
+    name = "max_token_cost"
+
+    def __init__(self, max_tokens: int) -> None:
+        self.max_tokens = max_tokens
+
+    def limits(self) -> dict[str, int]:
+        return {"max_tokens": self.max_tokens}
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        for ctx in session.require_intercepts(self.name):
+            trace = ctx.trace
+            if trace.total_tokens > self.max_tokens:
+                raise InvariantViolation(
+                    invariant=self.name,
+                    message=(
+                        f"Agent used {trace.total_tokens} tokens, "
+                        f"max allowed is {self.max_tokens}"
+                    ),
+                    trace=trace,
+                )
+
+
+def _require_jsonschema() -> Any:
+    try:
+        import jsonschema
+    except ImportError as e:
+        msg = (
+            "jsonschema is required for output_matches_schema. "
+            "Install with: pip install agenthesis[json]"
+        )
+        raise ImportError(msg) from e
+    return jsonschema
+
+
+class _OutputMatchesSchema(Invariant):
+    name = "output_matches_schema"
+
+    def __init__(self, schema: dict[str, Any]) -> None:
+        # Fail when the decorator is applied, before any agent (and LLM call) runs.
+        _require_jsonschema()
+        self.schema = schema
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        jsonschema = _require_jsonschema()
+
+        output = _output_of(result)
+        try:
+            if isinstance(output, str):
+                parsed = json.loads(_strip_markdown_fences(output))
+            else:
+                parsed = output
+        except json.JSONDecodeError as e:
+            raise InvariantViolation(
+                invariant=self.name,
+                message=f"Output is not valid JSON: {e}",
+                trace=_last_trace(session),
+            ) from e
+
+        try:
+            jsonschema.validate(parsed, self.schema)
+        except jsonschema.ValidationError as e:
+            raise InvariantViolation(
+                invariant=self.name,
+                message=f"Output does not match schema: {e.message}",
+                trace=_last_trace(session),
+            ) from e
+
+
+class _OutputMatchesGrammar(Invariant):
+    name = "output_matches_grammar"
+
+    def __init__(self, parser: Callable[[str], Any]) -> None:
+        self.parser = parser
+
+    def check(self, session: InvariantSession, result: Any) -> None:
+        output = _output_of(result)
+        if not isinstance(output, str):
+            output = str(output)
+        try:
+            self.parser(output)
+        except Exception as e:
+            raise InvariantViolation(
+                invariant=self.name,
+                message=f"Output does not match grammar: {e}",
+                trace=_last_trace(session),
+            ) from e
+
+
+# ---------------------------------------------------------------------------
+# Public factories
+# ---------------------------------------------------------------------------
+
+
+def max_steps(n: int) -> Invariant:
     """Assert that the agent completes in at most n steps.
 
-    Sets a runtime limit on the Intercept context so execution aborts
-    immediately when exceeded, then also validates post-mortem as a safety net.
+    Installs a runtime limit on every Intercept opened during the test, so
+    execution aborts as soon as it is exceeded, and re-checks post-mortem.
     """
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            with decorator_scope(max_steps=n):
-                result = fn(*args, **kwargs)
-
-                # Post-mortem safety net — check ALL intercepts
-                for ctx in get_all_test_intercepts():
-                    trace = ctx.trace
-                    if trace.steps > n:
-                        raise InvariantViolation(
-                            invariant="max_steps",
-                            message=f"Agent took {trace.steps} steps, max allowed is {n}",
-                            trace=trace,
-                        )
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+    return _MaxSteps(n)
 
 
-def never_calls(tool_name: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+def never_calls(tool_name: str) -> Invariant:
     """Assert that the named tool is never invoked."""
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            with decorator_scope():
-                result = fn(*args, **kwargs)
-
-                for ctx in get_all_test_intercepts():
-                    trace = ctx.trace
-                    forbidden_calls = [tc for tc in trace.tool_calls if tc.name == tool_name]
-                    if forbidden_calls:
-                        raise InvariantViolation(
-                            invariant="never_calls",
-                            message=(
-                                f"Tool '{tool_name}' was called {len(forbidden_calls)} time(s), "
-                                f"but should never be called"
-                            ),
-                            trace=trace,
-                        )
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+    return _NeverCalls(tool_name)
 
 
-def requires_before(tool_a: str, tool_b: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+def requires_before(tool_a: str, tool_b: str) -> Invariant:
     """Assert that tool_a must be called before tool_b."""
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            with decorator_scope():
-                result = fn(*args, **kwargs)
-
-                for ctx in get_all_test_intercepts():
-                    trace = ctx.trace
-                    names = [tc.name for tc in trace.tool_calls]
-
-                    if tool_b in names:
-                        b_index = names.index(tool_b)
-                        if tool_a not in names[:b_index]:
-                            raise InvariantViolation(
-                                invariant="requires_before",
-                                message=(
-                                    f"Tool '{tool_a}' must be called before '{tool_b}', "
-                                    f"but call order was: {names}"
-                                ),
-                                trace=trace,
-                            )
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+    return _RequiresBefore(tool_a, tool_b)
 
 
-def max_llm_calls(n: int) -> Callable[[Callable[P, R]], Callable[P, R]]:
-    """Assert that the agent makes at most n LLM calls.
-
-    Sets a runtime limit so execution aborts immediately when exceeded.
-    """
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            with decorator_scope(max_llm_calls=n):
-                result = fn(*args, **kwargs)
-
-                # Post-mortem safety net — check ALL intercepts
-                for ctx in get_all_test_intercepts():
-                    trace = ctx.trace
-                    if trace.llm_calls > n:
-                        raise InvariantViolation(
-                            invariant="max_llm_calls",
-                            message=f"Agent made {trace.llm_calls} LLM calls, max allowed is {n}",
-                            trace=trace,
-                        )
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+def max_llm_calls(n: int) -> Invariant:
+    """Assert that the agent makes at most n LLM calls."""
+    return _MaxLlmCalls(n)
 
 
-def max_token_cost(max_tokens: int) -> Callable[[Callable[P, R]], Callable[P, R]]:
-    """Assert that total token usage stays within budget.
-
-    Sets a runtime limit so execution aborts immediately when exceeded.
-    """
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            with decorator_scope(max_tokens=max_tokens):
-                result = fn(*args, **kwargs)
-
-                # Post-mortem safety net — check ALL intercepts
-                for ctx in get_all_test_intercepts():
-                    trace = ctx.trace
-                    if trace.total_tokens > max_tokens:
-                        raise InvariantViolation(
-                            invariant="max_token_cost",
-                            message=(
-                                f"Agent used {trace.total_tokens} tokens, "
-                                f"max allowed is {max_tokens}"
-                            ),
-                            trace=trace,
-                        )
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+def max_token_cost(max_tokens: int) -> Invariant:
+    """Assert that total token usage stays within budget."""
+    return _MaxTokenCost(max_tokens)
 
 
-def output_matches_schema(schema: dict[str, Any]) -> Callable[[Callable[P, R]], Callable[P, R]]:
+def output_matches_schema(schema: dict[str, Any]) -> Invariant:
     """Assert that the agent's output conforms to a JSON schema.
 
     Requires the 'json' optional dependency: pip install agenthesis[json]
     """
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            try:
-                import jsonschema
-            except ImportError as e:
-                msg = (
-                    "jsonschema is required for output_matches_schema. "
-                    "Install with: pip install agenthesis[json]"
-                )
-                raise ImportError(msg) from e
-
-            with decorator_scope():
-                result = fn(*args, **kwargs)
-
-                # The result should be an AgentResult or have an 'output' attribute
-                output = result.output if hasattr(result, "output") else result
-
-                try:
-                    if isinstance(output, str):
-                        parsed = json.loads(_strip_markdown_fences(output))
-                    else:
-                        parsed = output
-                except json.JSONDecodeError as e:
-                    intercepts = get_all_test_intercepts()
-                    trace = intercepts[-1].trace if intercepts else None
-                    raise InvariantViolation(
-                        invariant="output_matches_schema",
-                        message=f"Output is not valid JSON: {e}",
-                        trace=trace,
-                    ) from e
-
-                try:
-                    jsonschema.validate(parsed, schema)
-                except jsonschema.ValidationError as e:
-                    intercepts = get_all_test_intercepts()
-                    trace = intercepts[-1].trace if intercepts else None
-                    raise InvariantViolation(
-                        invariant="output_matches_schema",
-                        message=f"Output does not match schema: {e.message}",
-                        trace=trace,
-                    ) from e
-
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+    return _OutputMatchesSchema(schema)
 
 
-def output_matches_grammar(parser: Callable[[str], Any]) -> Callable[[Callable[P, R]], Callable[P, R]]:
+def output_matches_grammar(parser: Callable[[str], Any]) -> Invariant:
     """Assert that the agent's output conforms to a grammar.
 
     Args:
         parser: Any callable that accepts a string and raises on invalid input.
             Can be a lark parser, a custom function, etc.
     """
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            with decorator_scope():
-                result = fn(*args, **kwargs)
-
-                output = result.output if hasattr(result, "output") else result
-
-                if not isinstance(output, str):
-                    output = str(output)
-
-                try:
-                    parser(output)
-                except Exception as e:
-                    intercepts = get_all_test_intercepts()
-                    trace = intercepts[-1].trace if intercepts else None
-                    raise InvariantViolation(
-                        invariant="output_matches_grammar",
-                        message=f"Output does not match grammar: {e}",
-                        trace=trace,
-                    ) from e
-
-                return result
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
+    return _OutputMatchesGrammar(parser)
 
 
 def lark_grammar(grammar_str: str, start: str = "start") -> Callable[[str], Any]:

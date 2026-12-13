@@ -139,13 +139,13 @@ class TestIntercept:
             ctx.set_token_limit(50)
             ctx.record_llm_call(tokens=100)  # Exceeds 50 → abort
 
-    def test_pending_limits_ingested_on_enter(self, agent: DummyAgent) -> None:
-        """Verify that pending limits from decorators are ingested by __enter__."""
-        from agenthesis._context import decorator_scope
+    def test_session_limits_ingested_on_enter(self, agent: DummyAgent) -> None:
+        """Runtime limits requested by the active session's invariants apply on enter."""
+        from agenthesis._context import InvariantSession
+        from agenthesis.properties import max_steps
 
-        with decorator_scope(max_steps=2):
-            with Intercept(agent) as ctx:
-                assert ctx._max_steps == 2
+        with InvariantSession([max_steps(2)]), Intercept(agent) as ctx:
+            assert ctx._max_steps == 2
 
     def test_async_wrapper_with_stub(self) -> None:
         """Verify that async tools get async wrappers and stubs work."""
