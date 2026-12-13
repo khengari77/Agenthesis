@@ -148,6 +148,8 @@ def test_something(prompt):
     ...
 ```
 
+Hypothesis settings passed as keyword arguments (`max_examples`, `deadline`, ...) are merged over these defaults, so `max_examples=20` keeps `deadline=None`. A `@settings(...)` placed below `@ac.given` is merged the same way; one placed above it is rejected by Hypothesis, because `ac.given` has already applied settings. The defaults sit on top of your current Hypothesis profile, so profile options like `derandomize` still apply.
+
 ## Pytest Integration
 
 Agenthesis registers as a pytest plugin automatically. When an `InvariantViolation` is raised, a Rich-formatted failure report is displayed with trace details (steps, LLM calls, tokens, tool call table).
