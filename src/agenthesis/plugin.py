@@ -65,6 +65,11 @@ def _agenthesis_isolate_state(request: pytest.FixtureRequest) -> None:
     module-, class- or session-scoped fixture, are left alone. The leak
     check runs in ``pytest_runtest_teardown``, after every fixture of the
     test has been torn down.
+
+    pytest documents that wider scopes are set up first and that autouse
+    fixtures come first within a scope. That a plugin's autouse fixture comes
+    before a conftest.py one is how pytest orders them today, but its docs
+    don't promise it; tests/test_fixture_intercept.py checks it.
     """
     request.node.stash[_snapshot_key] = begin_test()
 
