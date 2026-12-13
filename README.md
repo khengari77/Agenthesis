@@ -133,17 +133,32 @@ ac.st.llm_scripts(tools=None, min_turns=1, max_turns=5)
 
 ### Test Shrinking
 
-After Hypothesis finds a minimal failing byte stream, use `PromptShrinker` to further reduce the prompt to the exact substring that triggers the failure:
+Hypothesis shrinks the inputs it generates, so a failing `ac.st.prompt_injections()` example already comes back as the smallest injection that still fails. For a prompt you already have, such as one from a log, a bug report or `ac.live_failures(...)`, `PromptShrinker` reduces it with delta debugging (ddmin): first whole words, then single characters, until removing any one part makes the failure go away.
 
 ```python
-from agenthesis import PromptShrinker
+>>> from agenthesis import PromptShrinker
+>>> shrinker = PromptShrinker(lambda p: "DROP" in p)
+>>> shrinker.shrink("Please DROP TABLE users; and also do other things")
+'DROP'
+>>> def test_agent(prompt):
+...     assert "refund" not in prompt.lower(), "agent issued a refund"
+>>> PromptShrinker.from_test(test_agent).shrink("Hi! Please process a REFUND now.")
+'REFUND'
 
-shrinker = PromptShrinker(test_fn=lambda p: "DROP" in p)
-minimal = shrinker.shrink("Please DROP TABLE users; and also do other things")
-# minimal == "DROP"
 ```
 
-`SequenceShrinker` does the same for lists of tool configurations.
+`PromptShrinker.from_test` treats `AssertionError` and `InvariantViolation` as "still fails" and lets any other exception through. `max_iterations` (default 200) caps the test calls; when it runs out you get the smallest failing prompt found so far. `SequenceShrinker` does the same for lists, such as tool configurations. These examples run as doctests in the test suite.
+
+### DSPy
+
+`agenthesis.integrations.dspy.InvariantMetric` turns output invariants into a DSPy metric. It scores the prediction DSPy passes in: 1.0 when every check holds and 0.0 when one raises `InvariantViolation` or `AssertionError`. Any other error is raised, so a bug in a check can't pass silently as a low score.
+
+```python
+from agenthesis.integrations.dspy import InvariantMetric
+
+metric = InvariantMetric(ac.output_matches_schema(ANSWER_SCHEMA), field="answer")
+optimizer = dspy.BootstrapFewShot(metric=metric)
+```
 
 ### `ac.given` -- Hypothesis Wrapper
 
