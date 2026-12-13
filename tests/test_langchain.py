@@ -43,11 +43,13 @@ class TestAgenthesisCallbackHandler:
         # Should not raise even without an active Intercept
         handler.on_llm_end(response)
 
-    def test_on_tool_start_records_step(self, handler, agent) -> None:
+    def test_observed_tool_call_counts_as_step(self, handler, agent) -> None:
         from agenthesis.intercept import Intercept
 
+        run_id = uuid4()
         with Intercept(agent) as ctx:
-            handler.on_tool_start(serialized={}, input_str="test")
+            handler.on_tool_start(serialized={"name": "t"}, input_str="test", run_id=run_id)
+            handler.on_tool_end("ok", run_id=run_id)
 
         assert ctx.trace.steps == 1
 
@@ -69,10 +71,14 @@ class TestAgenthesisCallbackHandler:
         from agenthesis.intercept import Intercept
         from agenthesis.types import InvariantViolation
 
+        first = uuid4()
         with pytest.raises(InvariantViolation, match="max_steps"), Intercept(agent) as ctx:
             ctx.set_step_limit(1)
-            handler.on_tool_start(serialized={}, input_str="a")  # step 1: ok
-            handler.on_tool_start(serialized={}, input_str="b")  # step 2: exceeds
+            handler.on_tool_start(serialized={"name": "t"}, input_str="a", run_id=first)
+            handler.on_tool_end("ok", run_id=first)  # step 1: ok
+            handler.on_tool_start(serialized={"name": "t"}, input_str="b", run_id=uuid4())
+
+        assert [c.was_denied for c in ctx.calls] == [False, True]
 
     def test_handler_reset_clears_state(self, handler, agent) -> None:
         from agenthesis.intercept import Intercept
@@ -98,13 +104,24 @@ class TestAgenthesisCallbackHandler:
 
         with Intercept(agent) as ctx:
             handler.on_tool_start(
-                serialized={"name": "search"}, input_str="query", run_id=run_id
+                serialized={"name": "lookup"}, input_str="query", run_id=run_id
             )
             handler.on_tool_end("result data", run_id=run_id)
 
         assert len(ctx.calls) == 1
-        assert ctx.calls[0].name == "search"
+        assert ctx.calls[0].name == "lookup"
         assert ctx.calls[0].result == "result data"
+
+    def test_tool_wrapped_by_intercept_is_not_recorded_twice(self, handler, agent) -> None:
+        from agenthesis.intercept import Intercept
+
+        run_id = uuid4()
+        with Intercept(agent) as ctx:
+            assert "search" in ctx.tool_names
+            handler.on_tool_start(serialized={"name": "search"}, input_str="q", run_id=run_id)
+            handler.on_tool_end("result data", run_id=run_id)
+
+        assert ctx.calls == []  # the Intercept's own wrapper records wrapped tools
 
     def test_on_tool_error_cleans_pending(self, handler, agent) -> None:
         from agenthesis.intercept import Intercept
@@ -125,5 +142,4 @@ class TestAgenthesisCallbackHandler:
         with Intercept(agent) as ctx:
             handler.on_tool_end("result", run_id=uuid4())
 
-        assert len(ctx.calls) == 1
-        assert ctx.calls[0].name == "unknown"
+        assert ctx.calls == []

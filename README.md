@@ -88,6 +88,21 @@ client.chat.completions.create = ac.track_llm(client.chat.completions.create)
 
 If an agent genuinely made no LLM calls but is instrumented, call `ctx.mark_llm_instrumented()` so a count of 0 is trusted.
 
+### LangChain
+
+`LangChainResolver` wraps each tool's `_run` (and `_arun`, when the tool class defines one) for `@tool` functions, `StructuredTool` and `BaseTool` subclasses, under both `invoke` and `ainvoke`. The wrappers keep the tool's signature, so LangChain still passes `config` and `run_manager` to the real tool on passthrough; stubs and the recorded arguments see only the tool's own arguments.
+
+```python
+from agenthesis.integrations.langchain import AgenthesisCallbackHandler, LangChainResolver
+
+handler = AgenthesisCallbackHandler()
+with Intercept(resolver=LangChainResolver(lc_tools=[search, refund])) as ctx:
+    ctx.on("refund").respond("refused")
+    agent.invoke({"input": prompt}, config={"callbacks": [handler]})
+```
+
+The callback handler reports LLM usage. It records a tool call only when the `Intercept` didn't wrap that tool, so with both attached each call is recorded once. Requires `langchain-core>=0.3`.
+
 ### Fuzzing Strategies
 
 Hypothesis strategies for generating adversarial inputs:

@@ -57,7 +57,12 @@ class ToolKit(Protocol):
 
 @runtime_checkable
 class ToolResolver(Protocol):
-    """Protocol for pluggable tool resolution strategies."""
+    """Protocol for pluggable tool resolution strategies.
+
+    A resolver may also define ``resolve_async``, ``install_async`` and
+    ``restore_async`` (same signatures) to expose a separate async entry point
+    for some tools; Intercept wraps those too, under the same tool name.
+    """
 
     def resolve(
         self, agent: Any, explicit_tools: dict[str, Callable[..., Any]] | None,

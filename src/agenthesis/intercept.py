@@ -191,6 +191,7 @@ class Intercept:
         self._stubs: dict[str, ToolStub] = {}
         self._calls: list[ToolCall] = []
         self._originals: dict[str, Callable[..., Any]] = {}
+        self._async_originals: dict[str, Callable[..., Any]] = {}
         self._trace: AgentTrace | None = None
         self._start_time: float = 0.0
         self._step_counter: int = 0
@@ -341,72 +342,80 @@ class Intercept:
             duration_seconds=elapsed,
         )
 
-    def _make_wrapper(self, name: str, original: Callable[..., Any]) -> Callable[..., Any]:
-        """Create a recording wrapper for a tool (sync or async)."""
-        intercept = self
+    def _deny_call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        make_violation: Callable[[], InvariantViolation] | None,
+    ) -> NoReturn:
+        """Record a refused call (the tool does not run) and abort.
 
-        def _deny(
-            args: tuple[Any, ...],
-            kwargs: dict[str, Any],
-            make_violation: Callable[[], InvariantViolation] | None,
-        ) -> NoReturn:
-            """Record a refused call (the tool does not run) and abort.
-
-            The violation is built after the refused call is recorded so that its
-            trace includes it. None re-raises the first recorded breach.
-            """
-            intercept._calls.append(
-                ToolCall(
-                    name=name,
-                    arguments={"args": args, "kwargs": kwargs},
-                    result=None,
-                    timestamp=time.monotonic(),
-                    was_intercepted=False,
-                    was_denied=True,
-                )
+        The violation is built after the refused call is recorded so that its
+        trace includes it. None re-raises the first recorded breach.
+        """
+        self._calls.append(
+            ToolCall(
+                name=name,
+                arguments=arguments,
+                result=None,
+                timestamp=time.monotonic(),
+                was_intercepted=False,
+                was_denied=True,
             )
-            if make_violation is None:
-                assert intercept._tripped is not None
-                intercept._abort(intercept._tripped)
-            intercept._abort(make_violation())
+        )
+        if make_violation is None:
+            assert self._tripped is not None
+            self._abort(self._tripped)
+        self._abort(make_violation())
 
-        def _violation_factory(invariant: str, message: str) -> Callable[[], InvariantViolation]:
-            def make() -> InvariantViolation:
-                return InvariantViolation(
-                    invariant=invariant, message=message, trace=intercept._build_trace()
-                )
+    def _violation_factory(self, invariant: str, message: str) -> Callable[[], InvariantViolation]:
+        def make() -> InvariantViolation:
+            return InvariantViolation(
+                invariant=invariant, message=message, trace=self._build_trace()
+            )
 
-            return make
+        return make
 
-        def _before_call(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-            """Refuse the call before the tool runs if it must not happen."""
-            if intercept._tripped is not None:
-                _deny(args, kwargs, None)
+    def before_tool_call(self, name: str, arguments: dict[str, Any]) -> None:
+        """Refuse a tool call before it runs if it must not happen.
 
-            for policy in intercept._policies:
-                reason = policy.before_call(intercept, name)
-                if reason is not None:
-                    _deny(args, kwargs, _violation_factory(policy.name, reason))
+        Wrapped tools call this automatically. Adapters that only observe tool
+        calls (such as a framework callback) call it before the tool runs; if the
+        call is refused it is recorded as denied and :class:`AgentAbort` is raised.
+        """
+        if self._tripped is not None:
+            self._deny_call(name, arguments, None)
 
-            # Step limit: when no manual record_step() is used, steps are
-            # len(calls), so refuse the call that would exceed the limit.
-            if (
-                intercept._max_steps is not None
-                and intercept._step_counter == 0
-                and len(intercept._calls) + 1 > intercept._max_steps
-            ):
-                _deny(
-                    args,
-                    kwargs,
-                    lambda: InvariantViolation(
-                        invariant="max_steps",
-                        message=(
-                            f"Agent took {len(intercept._calls)} steps, "
-                            f"max allowed is {intercept._max_steps}"
-                        ),
-                        trace=intercept._build_trace(),
-                    ),
-                )
+        for policy in self._policies:
+            reason = policy.before_call(self, name)
+            if reason is not None:
+                self._deny_call(name, arguments, self._violation_factory(policy.name, reason))
+
+        # Step limit: when no manual record_step() is used, steps are
+        # len(calls), so refuse the call that would exceed the limit.
+        if (
+            self._max_steps is not None
+            and self._step_counter == 0
+            and len(self._calls) + 1 > self._max_steps
+        ):
+            limit = self._max_steps
+            self._deny_call(
+                name,
+                arguments,
+                lambda: InvariantViolation(
+                    invariant="max_steps",
+                    message=f"Agent took {len(self._calls)} steps, max allowed is {limit}",
+                    trace=self._build_trace(),
+                ),
+            )
+
+    def _make_wrapper(self, name: str, original: Callable[..., Any]) -> Callable[..., Any]:
+        """Create a recording wrapper for a tool (sync or async).
+
+        A stub in passthrough mode calls this wrapper's own ``original``, so a
+        resolver can wrap a sync and an async entry point of one tool.
+        """
+        intercept = self
 
         def _record_call(
             args: tuple[Any, ...],
@@ -428,11 +437,11 @@ class Intercept:
         if inspect.iscoroutinefunction(original):
 
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                _before_call(args, kwargs)
+                intercept.before_tool_call(name, {"args": args, "kwargs": kwargs})
                 stub = intercept._stubs.get(name)
                 was_intercepted = stub is not None and stub._mode != "passthrough"
 
-                if stub is not None:
+                if stub is not None and was_intercepted:
                     result = stub._execute(*args, **kwargs)
                     if inspect.isawaitable(result):
                         result = await result
@@ -445,11 +454,11 @@ class Intercept:
             return async_wrapper
 
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            _before_call(args, kwargs)
+            intercept.before_tool_call(name, {"args": args, "kwargs": kwargs})
             stub = intercept._stubs.get(name)
             was_intercepted = stub is not None and stub._mode != "passthrough"
 
-            if stub is not None:
+            if stub is not None and was_intercepted:
                 result = stub._execute(*args, **kwargs)
             else:
                 result = original(*args, **kwargs)
@@ -478,12 +487,23 @@ class Intercept:
             stub._original = tools[stub_name]
         self._policies = active_invariants()
         self._originals = {}
+        self._async_originals = {}
         self._installed = True
         try:
             for name, fn in tools.items():
                 wrapped = self._make_wrapper(name, fn)
                 self._resolver.install(self._agent, self._explicit_tools, name, wrapped)
                 self._originals[name] = fn
+            # Optional: a resolver can expose a separate async entry point per
+            # tool (e.g. LangChain's ``_arun``) through resolve_async/install_async.
+            resolve_async = getattr(self._resolver, "resolve_async", None)
+            if resolve_async is not None:
+                for name, fn in resolve_async(self._agent, self._explicit_tools).items():
+                    wrapped = self._make_wrapper(name, fn)
+                    self._resolver.install_async(  # type: ignore[attr-defined]
+                        self._agent, self._explicit_tools, name, wrapped
+                    )
+                    self._async_originals[name] = fn
         except BaseException:
             # Undo only the tools that were actually installed.
             self._restore_tools()
@@ -540,6 +560,10 @@ class Intercept:
         if not self._installed:
             return
         self._installed = False
+        for name, original in self._async_originals.items():
+            self._resolver.restore_async(  # type: ignore[attr-defined]
+                self._agent, self._explicit_tools, name, original
+            )
         for name, original in self._originals.items():
             self._resolver.restore(self._agent, self._explicit_tools, name, original)
 
