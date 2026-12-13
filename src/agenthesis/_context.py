@@ -1,11 +1,14 @@
 """Per-test session state connecting Intercept contexts to invariants.
 
-An :class:`InvariantSession` is opened by the invariant runner for every call
-of a decorated test (one per Hypothesis example) and closed when that call
-returns. Every ``Intercept`` entered while a session is active registers with
-it, and the session's invariants are checked against exactly those
-intercepts. Nothing survives the session: there is no "last exited context"
-fallback, so an invariant can never validate another test's trace.
+An :class:`InvariantSession` is opened by the invariant runner for every
+call of the decorated test and closed when that call returns. On a
+Hypothesis test the runner wraps Hypothesis's inner test, whichever side of
+``@ac.given`` the decorator sits on, so there is one session per example.
+Every ``Intercept``
+entered while a session is active registers with it, and the session's
+invariants are checked against exactly those intercepts. Nothing survives
+the session: there is no "last exited context" fallback, so an invariant
+can never validate another test's trace.
 
 State lives in ``contextvars.ContextVar`` holding immutable tuples, so
 threaded and async code that copies the context never shares a mutable
@@ -31,9 +34,6 @@ _session_stack: contextvars.ContextVar[tuple[InvariantSession, ...]] = contextva
 _intercept_stack: contextvars.ContextVar[tuple[Intercept, ...]] = contextvars.ContextVar(
     "_agenthesis_intercept_stack", default=()
 )
-
-# Runtime limit keys understood by Intercept.
-LIMIT_KEYS = ("max_steps", "max_tokens", "max_llm_calls")
 
 
 class InvariantSession:
@@ -183,14 +183,34 @@ def get_current_intercept() -> Intercept:
     return ctx
 
 
-def leaked_state() -> tuple[tuple[InvariantSession, ...], tuple[Intercept, ...]]:
-    """Sessions and intercepts still open (used by the pytest plugin)."""
+StateSnapshot = tuple[tuple["InvariantSession", ...], tuple["Intercept", ...]]
+
+
+def snapshot_state() -> StateSnapshot:
+    """The sessions and intercepts open right now (used by the pytest plugin)."""
     return _session_stack.get(), _intercept_stack.get()
 
 
-def reset_state() -> None:
-    """Restore tools of any open Intercept and clear all session state."""
-    for ctx in reversed(_intercept_stack.get()):
+def leaked_since(
+    snapshot: StateSnapshot,
+) -> tuple[tuple[InvariantSession, ...], tuple[Intercept, ...]]:
+    """Sessions and intercepts opened after ``snapshot`` that are still open."""
+    sessions, intercepts = snapshot
+    return (
+        tuple(s for s in _session_stack.get() if s not in sessions),
+        tuple(c for c in _intercept_stack.get() if c not in intercepts),
+    )
+
+
+def restore_state(snapshot: StateSnapshot) -> None:
+    """Close what was opened after ``snapshot``, leaving older state alone.
+
+    Intercepts held open by a wider-scoped fixture (module, class, session)
+    are in the snapshot, so their stubs stay in place.
+    """
+    _, leaked = leaked_since(snapshot)
+    for ctx in reversed(leaked):
         ctx._restore_tools()
-    _intercept_stack.set(())
-    _session_stack.set(())
+    sessions, intercepts = snapshot
+    _intercept_stack.set(tuple(c for c in _intercept_stack.get() if c in intercepts))
+    _session_stack.set(tuple(s for s in _session_stack.get() if s in sessions))
