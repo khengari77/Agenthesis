@@ -132,5 +132,26 @@ class InterceptError(AgenthesisError):
     """Raised when tool interception fails."""
 
 
+class ScriptExhausted(AgenthesisError):  # noqa: N818
+    """A scripted model was asked for more turns than its script has."""
+
+
+class CassetteMiss(AgenthesisError):  # noqa: N818
+    """A cassette in replay mode has no recorded response for this input."""
+
+
+class NondeterministicAgentError(AgenthesisError):
+    """Hypothesis replayed an input and the test didn't fail the same way.
+
+    Raised by ``ac.given`` in place of Hypothesis's ``FlakyFailure``. The agent
+    (usually a live model) isn't deterministic, so Hypothesis can't confirm or
+    shrink the failure. The original error is chained as ``__cause__``.
+    """
+
+
+class LiveEvaluationError(AgenthesisError, AssertionError):
+    """An ``ac.live`` test passed less often than its ``min_pass`` threshold."""
+
+
 class AgenthesisWarning(UserWarning):
     """Warned when a test is set up so that something goes unchecked."""

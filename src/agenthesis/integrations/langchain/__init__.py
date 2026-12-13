@@ -14,9 +14,11 @@ except ImportError as e:
 from agenthesis.integrations.langchain.adapter import LangChainAgentAdapter
 from agenthesis.integrations.langchain.callback import AgenthesisCallbackHandler
 from agenthesis.integrations.langchain.resolver import LangChainResolver
+from agenthesis.integrations.langchain.scripted import ScriptedChatModel
 
 __all__ = [
     "AgenthesisCallbackHandler",
     "LangChainAgentAdapter",
     "LangChainResolver",
+    "ScriptedChatModel",
 ]

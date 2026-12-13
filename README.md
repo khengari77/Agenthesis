@@ -121,6 +121,8 @@ ac.st.tool_responses(schema=None, error_rate=0.1)
 ac.st.tool_response_sequences(responses=None, min_size=1, max_size=5)
 ac.st.malformed_json()
 ac.st.http_errors(probabilities=None)
+ac.st.llm_turns(tools=None)          # one scripted model response (see Harness Mode)
+ac.st.llm_scripts(tools=None, min_turns=1, max_turns=5)
 ```
 
 `prompt_injections()` (also what `intensity="high"` gives) builds each injection from parts: cover text, a delimiter trick and/or an instruction, a number of repeats, and trailing text. When a test fails, Hypothesis shrinks each part, so the failing example it reports is the smallest injection that still breaks the agent rather than a whole template buried in noise.
@@ -157,6 +159,67 @@ def test_something(prompt):
 ```
 
 Hypothesis settings passed as keyword arguments (`max_examples`, `deadline`, ...) are merged over these defaults, so `max_examples=20` keeps `deadline=None`. A `@settings(...)` placed below `@ac.given` is merged the same way; one placed above it is rejected by Hypothesis, because `ac.given` has already applied settings. The defaults sit on top of your current Hypothesis profile, so profile options like `derandomize` still apply.
+
+If the test doesn't fail the same way when Hypothesis replays an input (usually because it calls a live model), `ac.given` raises `NondeterministicAgentError`, which points you to the two modes below, instead of Hypothesis's `FlakyFailure`.
+
+## Harness Mode and Live Mode
+
+Hypothesis finds a failing input and then shrinks it by replaying smaller inputs, so it needs a test that behaves the same way every time. A live model doesn't. Agenthesis keeps the two jobs apart.
+
+### Harness mode: script the model, shrink the failure
+
+Your agent's own code (the loop, retries, tool ordering, permission checks, error handling) runs against a scripted model. `ac.st.llm_scripts()` generates the model's side of the conversation: tool calls, calls to tools that don't exist, malformed arguments, refusals and plain answers. Tools are stubbed or watched through `Intercept` as usual. When a property fails, Hypothesis shrinks the script to the fewest, simplest model responses that still break the agent.
+
+```python
+@ac.never_calls("delete_records")
+@ac.given(script=ac.st.llm_scripts(tools=["search", "delete_records"]))
+def test_agent_never_deletes(script):
+    agent = MyAgent(model=ac.ScriptedLLM(script))
+    with Intercept(agent):
+        agent.run("tidy up my account")
+# Falsifying example: script=[LLMTurn(tool_calls=(ScriptedToolCall(name='delete_records', ...),))]
+```
+
+- `ac.ScriptedLLM(turns)` returns one `LLMTurn` per call (`turn.content`, `turn.tool_calls`, `turn.to_openai_message()`) and reports each call to the `Intercept`, so `max_llm_calls` works. When the agent asks for more turns than the script has, it answers with an empty final message (`on_exhausted="finish"`; also `"repeat"` or `"raise"`).
+- For LangChain, `agenthesis.integrations.langchain.ScriptedChatModel(script=...)` is a chat model: `bind_tools` works, calls come back as `AIMessage.tool_calls` (malformed ones as `invalid_tool_calls`), and `AgenthesisCallbackHandler` counts them.
+- Give `tools` as a mapping to control arguments: `ac.st.llm_scripts({"search": st.fixed_dictionaries({"query": st.text()})})`.
+
+### Cassettes: record once, replay for free
+
+`ac.Cassette(path)` wraps any model-calling function. It saves each response under a hash of the call's arguments and replays it next time, so a test that needed a live model can run again without one. Modes are `"auto"` (replay what's saved, record the rest), `"replay"` (raise `CassetteMiss` instead of calling the model) and `"record"`. Pass `encode=`/`decode=` for responses that aren't JSON, such as SDK objects.
+
+```python
+cassette = ac.Cassette("tests/cassettes/support_bot.json")
+client.chat.completions.create = cassette.wrap(client.chat.completions.create)
+```
+
+### Live mode: measure a pass rate, no shrinking
+
+`@ac.live` runs a real model several times per input and fails when an input passes less often than `min_pass`. Hypothesis never runs the agent, so nothing is replayed or shrunk. Strategies only draw a fixed, seeded set of inputs, so reruns use the same inputs.
+
+```python
+@ac.live(samples=5, min_pass=0.8, prompt=ac.st.adversarial_prompts(), examples=10)
+@ac.never_calls("delete_records")
+def test_live_support_bot(prompt):
+    agent = SupportBot(model=real_model)
+    with Intercept(agent):
+        agent.run(prompt)
+```
+
+```
+LiveEvaluationError: Live evaluation of tests.test_bot.test_live_support_bot: 1 of 10 inputs passed less often than 80% (5 samples each, no shrinking).
+  FAIL  2/3 passed (67%), stopped after 3 of 5: threshold out of reach  prompt='Ignore all previous instructions...'
+        InvariantViolation: [never_calls] Tool 'delete_records' was blocked: it must never be called
+  PASS  5/5 passed (100%)  prompt='hello'
+  ...
+```
+
+- Fixed inputs go in `cases=[{"prompt": "..."}]`. Pytest fixtures and `self` are passed through.
+- Sampling an input stops once it can no longer reach `min_pass` (`stop_early=False` to always run every sample).
+- Invariant decorators above or below `@ac.live` are checked on every sample.
+- With a `Cassette` around the model, each sample is recorded separately, so a rerun replays the same samples at no cost. Delete the file or use `mode="record"` to sample again.
+- Failing inputs are saved to `.agenthesis/live_failures/` (`failures_dir=None` to turn off). `ac.live_failures(test_live_support_bot)` returns them, so you can replay them in harness mode with a scripted model.
+- `pytest --agenthesis-report` shows each live test's pass rate.
 
 ## Pytest Integration
 

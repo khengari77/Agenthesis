@@ -564,6 +564,35 @@ def test_swallows(ctx):
         result.stdout.fnmatch_lines(["*InvariantViolation*max_steps*"])
 
 
+class TestLiveSamples:
+    """In live mode, each sample's session restarts a fixture Intercept's trace."""
+
+    def test_each_sample_sees_only_its_own_calls(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+from agenthesis import live
+
+
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        yield agent
+
+
+@live(cases=[{"n": 1}, {"n": 2}], samples=3, min_pass=1.0, failures_dir=None)
+@max_steps(2)
+def test_two_calls_per_sample(ctx, n):
+    ctx.tool_search()
+    ctx.tool_search()
+""",
+        )
+        result.assert_outcomes(passed=1)
+        # Calls from earlier samples are not setup calls.
+        result.stdout.no_fnmatch_line("*AgenthesisWarning*")
+
+
 class TestSetupCallsWarning:
     """Setup calls stay out of the trace, but running the agent there is flagged."""
 

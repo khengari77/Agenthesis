@@ -34,6 +34,8 @@ R = TypeVar("R")
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
 # A one-item list on each runner counting how many times it ran (examples).
 _RUNS_ATTR = "__agenthesis_runs__"
+# Set by ac.live on its wrapper (agenthesis.live.LIVE_ATTR).
+_LIVE_ATTR = "__agenthesis_live__"
 # Set to the runner itself. functools.wraps copies attributes onto other
 # wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
 # from a user decorator that merely copied a runner's attributes.
@@ -80,6 +82,18 @@ def _is_hypothesis_test(fn: Any) -> bool:
     return bool(getattr(fn, "is_hypothesis_test", False)) and hasattr(fn, "hypothesis")
 
 
+def _rewrap(inner: Any, invariant: Invariant) -> Any:
+    """A new runner around inner's function, with inner's invariants plus this one.
+
+    If inner is not a runner, it gets a runner of its own. An existing runner
+    and its list of invariants are left as they are.
+    """
+    if getattr(inner, _RUNNER_ATTR, None) is not inner:
+        return _make_runner(inner, [invariant])
+    invariants = [*getattr(inner, _INVARIANTS_ATTR), invariant]
+    return _make_runner(getattr(inner, "__wrapped__"), invariants)  # noqa: B009
+
+
 def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     """Attach an invariant so that it is evaluated once per test run.
 
@@ -88,6 +102,9 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     - fn is an invariant runner: return a new runner over the same function
       with a copy of its invariants plus this one, so stacked decorators
       share one session.
+    - fn is an ``ac.live`` test: wrap the function it samples, so the
+      invariant is checked on every sample. As with Hypothesis below, an
+      existing runner there is replaced by a new one, never appended to.
     - fn is a Hypothesis test (the decorator sits above ``@given``): install a
       runner around Hypothesis's inner test, so the invariant is checked inside
       every example and a violation becomes a normal failing, shrinkable
@@ -100,14 +117,14 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
         inner_fn: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
         return _make_runner(inner_fn, [*getattr(fn, _INVARIANTS_ATTR), invariant])
 
+    live = getattr(fn, _LIVE_ATTR, None)
+    if live is not None:
+        # An ac.live test (the decorator sits above @ac.live): check every sample.
+        live.inner = _rewrap(live.inner, invariant)
+        return fn
+
     if _is_hypothesis_test(fn):
-        inner: Any = fn.hypothesis.inner_test  # type: ignore[attr-defined]
-        if getattr(inner, _RUNNER_ATTR, None) is not inner:
-            runner = _make_runner(inner, [invariant])
-        else:
-            invariants = [*getattr(inner, _INVARIANTS_ATTR), invariant]
-            runner = _make_runner(getattr(inner, "__wrapped__"), invariants)  # noqa: B009
-        fn.hypothesis.inner_test = runner  # type: ignore[attr-defined]
+        fn.hypothesis.inner_test = _rewrap(fn.hypothesis.inner_test, invariant)  # type: ignore[attr-defined]
         return fn
 
     wrapped = getattr(fn, "__wrapped__", None)
