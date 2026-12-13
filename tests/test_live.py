@@ -179,6 +179,26 @@ class TestInvariants:
         assert "FAIL  0/3 passed (0%)  times=2" in text
         assert "InvariantViolation: [max_steps]" in text
 
+    def test_stacking_above_leaves_the_runner_below_unchanged(self, tmp_path: Path) -> None:
+        def body(times: int) -> None:
+            agent = OneToolAgent()
+            with Intercept(agent):
+                agent.run(times)
+
+        below = ah.max_steps(5)(body)
+        below_invariants = list(below.__agenthesis_invariants__)  # type: ignore[attr-defined]
+        live = ah.live(cases=[{"times": 2}], samples=1, failures_dir=tmp_path)
+        test_model = ah.max_steps(1)(live(below))
+
+        state = getattr(test_model, LIVE_ATTR)
+        assert state.inner is not below
+        # The runner that was there before keeps its own list of invariants.
+        assert below.__agenthesis_invariants__ == below_invariants  # type: ignore[attr-defined]
+        assert len(state.inner.__agenthesis_invariants__) == 2
+        below(times=2)  # max_steps(5) alone: passes
+        with pytest.raises(LiveEvaluationError):
+            test_model()
+
 
 class TestFailures:
     def test_failing_inputs_are_saved_and_cleared(self, tmp_path: Path) -> None:
