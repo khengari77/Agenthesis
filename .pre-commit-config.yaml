@@ -1,0 +1,135 @@
+# Every static check CI runs, in one place. CI runs exactly this file with
+# `uv run --no-sync pre-commit run --all-files`, so passing it locally means
+# the "Static analysis" job will pass.
+#
+# Setup:  uv sync --all-extras && uv run pre-commit install
+#
+# All hooks are local and run the tool versions pinned in uv.lock. They use
+# `uv run --no-sync` so a commit never re-syncs (and strips extras from) your
+# environment.
+default_install_hook_types: [pre-commit]
+fail_fast: false
+repos:
+  - repo: local
+    hooks:
+      # File hygiene
+      - id: check-merge-conflict
+        name: no merge conflict markers
+        entry: uv run --no-sync check-merge-conflict
+        language: system
+        types: [text]
+      - id: check-case-conflict
+        name: no case-only filename conflicts
+        entry: uv run --no-sync check-case-conflict
+        language: system
+      - id: check-added-large-files
+        name: no large files
+        entry: uv run --no-sync check-added-large-files --maxkb=1000
+        language: system
+        exclude: ^uv\.lock$
+      - id: check-toml
+        name: TOML parses
+        entry: uv run --no-sync check-toml
+        language: system
+        types: [toml]
+      - id: check-yaml
+        name: YAML parses
+        entry: uv run --no-sync check-yaml
+        language: system
+        types: [yaml]
+      - id: debug-statements
+        name: no debugger imports or breakpoints
+        entry: uv run --no-sync debug-statement-hook
+        language: system
+        types: [python]
+      - id: end-of-file-fixer
+        name: files end with one newline
+        entry: uv run --no-sync end-of-file-fixer
+        language: system
+        types: [text]
+        exclude: ^\.basedpyright/baseline\.json$
+      - id: trailing-whitespace
+        name: no trailing whitespace
+        entry: uv run --no-sync trailing-whitespace-fixer --markdown-linebreak-ext=md
+        language: system
+        types: [text]
+
+      # Project metadata and dependencies
+      - id: uv-lock-check
+        name: uv.lock matches pyproject.toml
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: validate-pyproject
+        name: pyproject.toml is valid
+        entry: uv run --no-sync validate-pyproject
+        language: system
+        files: ^pyproject\.toml$
+      - id: deptry
+        name: deptry (missing, unused and transitive dependencies)
+        entry: uv run --no-sync deptry src
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      # Lint and format
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --no-sync ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --no-sync ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: codespell
+        name: codespell
+        entry: uv run --no-sync codespell
+        language: system
+        types: [text]
+        exclude: ^uv\.lock$
+
+      # Types
+      - id: mypy
+        name: mypy --strict (new errors only, see mypy-baseline.txt)
+        # mypy exits 1 for type errors (judged by the baseline filter) and 2
+        # when it crashes or is misconfigured (always a failure).
+        entry: >-
+          bash -c 'out=$(uv run --no-sync mypy); rc=$?;
+          if [ "$rc" -gt 1 ]; then echo "$out"; exit "$rc"; fi;
+          echo "$out" | uv run --no-sync mypy-baseline filter'
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+        require_serial: true
+      - id: basedpyright
+        name: basedpyright (new errors only, see .basedpyright/baseline.json)
+        entry: uv run --no-sync basedpyright
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+        require_serial: true
+
+      # Dead code
+      - id: vulture
+        name: vulture (unused code, see vulture-allowlist.py)
+        entry: uv run --no-sync vulture
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      # GitHub Actions
+      - id: actionlint
+        name: actionlint
+        entry: uv run --no-sync actionlint
+        language: system
+        files: ^\.github/workflows/
+      - id: zizmor
+        name: zizmor (workflow security)
+        entry: uv run --no-sync zizmor --offline
+        language: system
+        files: ^\.github/(workflows/|dependabot\.ya?ml$)
