@@ -258,6 +258,13 @@ class TestMultiAgentRequiresBefore:
             run_test()
 
 
+def _has_jsonschema() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("jsonschema") is not None
+
+
+@pytest.mark.skipif(not _has_jsonschema(), reason="jsonschema not installed")
 class TestMarkdownJsonStripping:
     def test_json_with_fence(self) -> None:
         from agenthesis.properties import output_matches_schema

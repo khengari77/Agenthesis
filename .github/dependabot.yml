@@ -1,0 +1,25 @@
+# Keeps the pinned action SHAs and uv.lock current. Updates are grouped to
+# keep the PR count low, and each PR still has to pass CI.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      dev-tools:
+        dependency-type: development
+      runtime:
+        dependency-type: production

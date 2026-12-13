@@ -5,83 +5,235 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Weekly, so new security advisories surface even when nobody pushes.
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs only; every commit on main keeps its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.15"
+  FORCE_COLOR: "1"
 
 jobs:
   lint:
     name: Lint and format
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.12"
+          enable-cache: true
+          cache-suffix: lint
 
       - name: Install dependencies
-        run: uv sync --dev
+        run: uv sync --locked --no-default-groups --group lint
 
       - name: Ruff lint
-        run: uv run ruff check --output-format=github .
+        run: uv run --no-sync ruff check --output-format=github .
 
       - name: Ruff format
-        run: uv run ruff format --check --diff .
+        run: uv run --no-sync ruff format --check --diff .
 
   typecheck:
     name: Type check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.12"
+          enable-cache: true
+          cache-suffix: typecheck
 
       - name: Install dependencies
-        run: uv sync --dev --all-extras
+        run: uv sync --locked --all-extras --no-default-groups --group lint --group test
 
       - name: Mypy
-        run: uv run mypy
+        run: uv run --no-sync mypy
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-suffix: test-${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --dev --all-extras
+        run: uv sync --locked --all-extras --no-default-groups --group test
 
       - name: Run tests
-        run: uv run pytest tests/ -v --timeout=30
+        run: uv run --no-sync pytest -v --timeout=30
+
+  test-minimal:
+    name: Tests without optional extras
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-suffix: minimal
+
+      # The core install must pass its tests; tests that need an extra must
+      # skip, not fail.
+      - name: Install dependencies
+        run: uv sync --locked --no-default-groups --group test
+
+      - name: Run tests
+        run: uv run --no-sync pytest --timeout=30
+
+  test-lowest:
+    name: Tests with lowest declared versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-suffix: lowest
+
+      # Checks that the minimum versions in pyproject.toml really work.
+      # Deliberately not --locked: this resolves fresh, at the lower bounds.
+      - name: Install lowest direct dependencies
+        run: uv sync --resolution lowest-direct --all-extras --no-default-groups --group test
+
+      - name: Run tests
+        run: uv run --no-sync pytest --timeout=30
+
+  examples:
+    name: Examples import and collect
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-suffix: examples
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras --no-default-groups --group test --group examples
+
+      # Some examples fail on purpose and the LangChain ones need a model
+      # server, so this only checks that every example imports and its tests
+      # collect.
+      - name: Collect example tests
+        run: uv run --no-sync pytest examples --collect-only -q
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-suffix: audit
+
+      # Audits every locked package, extras and dev tools included. Each
+      # ignored advisory has no fixed release yet and reaches us only through
+      # the optional dspy extra. Remove its line once a fix ships:
+      #   PYSEC-2026-2447: diskcache 5.6.3, pickle-based cache.
+      #   PYSEC-2026-4403 to 4406: orjson 3.13.0.
+      - name: pip-audit
+        run: |
+          uv sync --locked --no-default-groups --group audit
+          uv export --frozen --all-extras --all-groups --no-hashes --no-emit-project -o "$RUNNER_TEMP/all-reqs.txt"
+          uv run --no-sync pip-audit --strict --progress-spinner off --no-deps --disable-pip \
+            -r "$RUNNER_TEMP/all-reqs.txt" \
+            --ignore-vuln PYSEC-2026-2447 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
 
   # One stable check name to mark as required in the branch ruleset.
-  # It passes only when every job above passed.
+  # It passes only when every job above succeeded.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [lint, typecheck, test]
+    needs: [lint, typecheck, test, test-minimal, test-lowest, examples, audit]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Check job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
-            echo "One or more CI jobs did not pass: ${{ join(needs.*.result, ', ') }}"
-            exit 1
-          fi
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::One or more CI jobs did not succeed."
+              exit 1
+            fi
+          done
           echo "All CI jobs passed."
