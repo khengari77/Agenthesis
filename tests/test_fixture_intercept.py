@@ -423,6 +423,42 @@ def test_second(ctx):
         result.assert_outcomes(passed=2)
 
 
+class TestHypothesisExamples:
+    """With one session per example, a fixture Intercept restarts per example."""
+
+    @pytest.mark.parametrize("above", [True, False])
+    def test_each_example_sees_only_its_own_calls(
+        self, pytester: pytest.Pytester, above: bool
+    ) -> None:
+        stack = (
+            "@max_steps(2)\n@given(st.integers())"
+            if above
+            else "@given(st.integers())\n@max_steps(2)"
+        )
+        result = _run(
+            pytester,
+            f"""
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        yield agent
+
+
+@settings(max_examples=20, suppress_health_check=[HealthCheck.function_scoped_fixture])
+{stack}
+def test_two_calls_per_example(ctx, n):
+    ctx.tool_search()
+    ctx.tool_search()
+""",
+        )
+        result.assert_outcomes(passed=1)
+
+
 class TestSetupCallsWarning:
     """Setup calls stay out of the trace, but running the agent there is flagged."""
 
@@ -497,3 +533,33 @@ def test_search_only(ctx):
         )
         run.assert_outcomes(failed=1)
         run.stdout.fnmatch_lines(["*AgenthesisWarning*fixture setup*"])
+
+
+class TestSetupWarningAcrossExamples:
+    """Only calls made before the first example count as setup calls."""
+
+    def test_later_examples_do_not_warn(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        yield agent
+
+
+@settings(max_examples=10, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(st.integers())
+@max_steps(2)
+def test_two_calls_per_example(ctx, n):
+    ctx.tool_search()
+    ctx.tool_search()
+""",
+        )
+        result.assert_outcomes(passed=1)
+        result.stdout.no_fnmatch_line("*AgenthesisWarning*")

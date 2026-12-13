@@ -53,7 +53,9 @@ Intercept discovers tools automatically via:
 
 ### Invariant Decorators
 
-Decorators that assert behavioral properties. They enforce limits at runtime (aborting immediately when exceeded) and also validate post-mortem:
+Decorators that assert behavioral properties. They enforce limits at runtime (aborting immediately when exceeded) and also validate post-mortem.
+
+Invariants are checked inside every Hypothesis example, so a violation is reported as a normal failing example that Hypothesis shrinks. They can go above or below `@ac.given`; the order makes no difference. Each example only sees the `Intercept` contexts it opened itself, and a trace invariant in a test that opens no `Intercept` raises an error instead of passing.
 
 | Decorator | Description |
 |-----------|-------------|

@@ -6,6 +6,10 @@ it to a single runner around the test function. Stacked invariant decorators
 share that runner, so every call of the test gets exactly one
 :class:`~agenthesis._context.InvariantSession` that sees only the
 ``Intercept`` contexts opened during that call.
+
+On a Hypothesis test the runner wraps the inner test, so invariants are
+checked inside each example whether they are written above or below
+``@given``.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ import re
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from agenthesis._context import InvariantSession
-from agenthesis.types import InvariantViolation
+from agenthesis.types import AgenthesisError, InvariantViolation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -61,18 +65,55 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
     return runner
 
 
-def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
-    """Return a new runner that checks ``invariant`` as well.
+def _is_hypothesis_test(fn: Any) -> bool:
+    return bool(getattr(fn, "is_hypothesis_test", False)) and hasattr(fn, "hypothesis")
 
-    ``fn`` itself is never changed. When ``fn`` is already an invariant
-    runner, the new runner wraps the same function with a copy of its
-    invariants plus ``invariant``, so stacked decorators share one session.
-    Anything else, including a user decorator that copied a runner's
-    attributes with ``functools.wraps``, is wrapped in a runner of its own.
+
+def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
+    """Attach an invariant so that it is evaluated once per test run.
+
+    The function passed in, and any runner it already has, is never changed:
+
+    - fn is an invariant runner: return a new runner over the same function
+      with a copy of its invariants plus this one, so stacked decorators
+      share one session.
+    - fn is a Hypothesis test (the decorator sits above ``@given``): install a
+      runner around Hypothesis's inner test, so the invariant is checked inside
+      every example and a violation becomes a normal failing, shrinkable
+      example. Decorator order therefore does not matter. An existing inner
+      runner is replaced by a new one with a copied list, never appended to.
+    - otherwise, including a user decorator that copied a runner's attributes
+      with ``functools.wraps``: wrap fn in a runner of its own.
     """
     if getattr(fn, _RUNNER_ATTR, None) is fn:
-        inner: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
-        return _make_runner(inner, [*getattr(fn, _INVARIANTS_ATTR), invariant])
+        inner_fn: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
+        return _make_runner(inner_fn, [*getattr(fn, _INVARIANTS_ATTR), invariant])
+
+    if _is_hypothesis_test(fn):
+        inner: Any = fn.hypothesis.inner_test  # type: ignore[attr-defined]
+        if getattr(inner, _RUNNER_ATTR, None) is not inner:
+            runner = _make_runner(inner, [invariant])
+        else:
+            invariants = [*getattr(inner, _INVARIANTS_ATTR), invariant]
+            runner = _make_runner(getattr(inner, "__wrapped__"), invariants)  # noqa: B009
+        fn.hypothesis.inner_test = runner  # type: ignore[attr-defined]
+        return fn
+
+    wrapped = getattr(fn, "__wrapped__", None)
+    seen: set[int] = set()
+    while wrapped is not None and id(wrapped) not in seen:
+        seen.add(id(wrapped))
+        if _is_hypothesis_test(wrapped):
+            msg = (
+                f"@{invariant.name} was applied to {getattr(fn, '__qualname__', fn)!r}, which "
+                "wraps a Hypothesis @given test inside another decorator. The invariant "
+                "would only be checked once after all examples ran, so Hypothesis could not "
+                "report or shrink the failing example. Put invariant decorators directly "
+                "above or below @given."
+            )
+            raise AgenthesisError(msg)
+        wrapped = getattr(wrapped, "__wrapped__", None)
+
     return _make_runner(fn, [invariant])
 
 

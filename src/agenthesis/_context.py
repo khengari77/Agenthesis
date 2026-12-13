@@ -1,18 +1,19 @@
 """Per-test session state connecting Intercept contexts to invariants.
 
 An :class:`InvariantSession` is opened by the invariant runner for every
-call of the decorated function and closed when that call returns. With the
-invariant decorator above ``@ac.given``, that one call runs every
-Hypothesis example, so one session covers all of them. Every ``Intercept``
-entered while a session is active registers with it. Under the pytest
-plugin, a session also takes over an ``Intercept`` that the test's own
-function-scoped fixtures opened (one opened after the plugin's per-test
-snapshot), and its trace restarts when the session does. The session's
-invariants are checked against exactly those intercepts. An ``Intercept``
-held by a module-, class- or session-scoped fixture is never taken over,
-because its trace spans several tests. Nothing survives the session: there
-is no "last exited context" fallback, so an invariant can never validate
-another test's trace.
+call of the decorated test and closed when that call returns. On a
+Hypothesis test the runner wraps Hypothesis's inner test, whichever side of
+``@ac.given`` the decorator sits on, so there is one session per example.
+Every ``Intercept`` entered while a session is active registers with it.
+Under the pytest plugin, a session also takes over an ``Intercept`` that
+the test's own function-scoped fixtures opened (one opened after the
+plugin's per-test snapshot), and its trace restarts when the session does,
+so each example sees only its own calls. The session's invariants are
+checked against exactly those intercepts. An ``Intercept`` held by a
+module-, class- or session-scoped fixture is never taken over, because its
+trace spans several tests. Nothing survives the session: there is no "last
+exited context" fallback, so an invariant can never validate another
+test's trace.
 
 State lives in ``contextvars.ContextVar`` holding immutable tuples, so
 threaded and async code that copies the context never shares a mutable
