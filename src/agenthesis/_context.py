@@ -4,11 +4,16 @@ An :class:`InvariantSession` is opened by the invariant runner for every
 call of the decorated test and closed when that call returns. On a
 Hypothesis test the runner wraps Hypothesis's inner test, whichever side of
 ``@ac.given`` the decorator sits on, so there is one session per example.
-Every ``Intercept``
-entered while a session is active registers with it, and the session's
-invariants are checked against exactly those intercepts. Nothing survives
-the session: there is no "last exited context" fallback, so an invariant
-can never validate another test's trace.
+Every ``Intercept`` entered while a session is active registers with it.
+Under the pytest plugin, a session also takes over an ``Intercept`` that
+the test's own function-scoped fixtures opened (one opened after the
+plugin's per-test snapshot), and its trace restarts when the session does,
+so each example sees only its own calls. The session's invariants are
+checked against exactly those intercepts. An ``Intercept`` held by a
+module-, class- or session-scoped fixture is never taken over, because its
+trace spans several tests. Nothing survives the session: there is no "last
+exited context" fallback, so an invariant can never validate another
+test's trace.
 
 State lives in ``contextvars.ContextVar`` holding immutable tuples, so
 threaded and async code that copies the context never shares a mutable
@@ -25,7 +30,7 @@ from agenthesis.types import AgenthesisError, InterceptError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from agenthesis.intercept import Intercept
+    from agenthesis.intercept import AdoptedState, Intercept
     from agenthesis.properties import Invariant
 
 _session_stack: contextvars.ContextVar[tuple[InvariantSession, ...]] = contextvars.ContextVar(
@@ -33,6 +38,11 @@ _session_stack: contextvars.ContextVar[tuple[InvariantSession, ...]] = contextva
 )
 _intercept_stack: contextvars.ContextVar[tuple[Intercept, ...]] = contextvars.ContextVar(
     "_agenthesis_intercept_stack", default=()
+)
+# The intercepts already open when the pytest plugin started the current test,
+# such as those of wider-scoped fixtures. None outside the plugin.
+_test_baseline: contextvars.ContextVar[tuple[Intercept, ...] | None] = contextvars.ContextVar(
+    "_agenthesis_test_baseline", default=None
 )
 
 
@@ -49,12 +59,32 @@ class InvariantSession:
         self.invariants: tuple[Invariant, ...] = tuple(invariants)
         self.intercepts: list[Intercept] = []
         self._open: list[Intercept] = []
+        # Opened by the test's function-scoped fixtures, with the limits they
+        # had before this session took them over.
+        self._adopted: list[tuple[Intercept, AdoptedState]] = []
+        # Open when the session started but not this test's (wider-scoped).
+        self._outside: list[Intercept] = []
         self._session_token: contextvars.Token[tuple[InvariantSession, ...]] | None = None
         self._intercept_token: contextvars.Token[tuple[Intercept, ...]] | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
     def __enter__(self) -> InvariantSession:
+        baseline = _test_baseline.get()
+        in_a_session = {id(c) for s in _session_stack.get() for c in s.intercepts}
+        limits = self.limits()
+        try:
+            for ctx in _intercept_stack.get():
+                if id(ctx) in in_a_session:
+                    continue
+                if baseline is not None and ctx not in baseline:
+                    self._adopted.append((ctx, ctx._adopt(self.invariants, limits)))
+                    self.intercepts.append(ctx)
+                else:
+                    self._outside.append(ctx)
+        except BaseException:
+            self._release_adopted()
+            raise
         self._session_token = _session_stack.set((*_session_stack.get(), self))
         # Snapshot the intercept stack so a leaked Intercept can't outlive us.
         self._intercept_token = _intercept_stack.set(_intercept_stack.get())
@@ -64,10 +94,16 @@ class InvariantSession:
         for ctx in reversed(self._open):
             ctx._restore_tools()
         self._open.clear()
+        self._release_adopted()
         if self._intercept_token is not None:
             _intercept_stack.reset(self._intercept_token)
         if self._session_token is not None:
             _session_stack.reset(self._session_token)
+
+    def _release_adopted(self) -> None:
+        for ctx, saved in reversed(self._adopted):
+            ctx._release(saved)
+        self._adopted.clear()
 
     def finish(self, result: Any) -> None:
         """Verify no Intercept leaked, then evaluate every invariant."""
@@ -119,10 +155,19 @@ class InvariantSession:
 
     def require_intercepts(self, invariant_name: str) -> tuple[Intercept, ...]:
         """Return the registered intercepts, or raise if the test opened none."""
+        if not self.intercepts and self._outside:
+            msg = (
+                f"@{invariant_name} has no trace to check: the {len(self._outside)} open "
+                "Intercept(s) were opened outside this test's scope, for example by a "
+                "module-, class- or session-scoped fixture, so their trace spans several "
+                "tests. Open an Intercept in the test or in a function-scoped fixture."
+            )
+            raise AgenthesisError(msg)
         if not self.intercepts:
             msg = (
-                f"@{invariant_name} has no trace to check: no Intercept was opened during "
-                "this test. Wrap the agent call in 'with Intercept(agent):'."
+                f"@{invariant_name} has no trace to check: no Intercept was opened by this "
+                "test or its function-scoped fixtures. Wrap the agent call in "
+                "'with Intercept(agent):'."
             )
             raise AgenthesisError(msg)
         return tuple(self.intercepts)
@@ -189,6 +234,27 @@ StateSnapshot = tuple[tuple["InvariantSession", ...], tuple["Intercept", ...]]
 def snapshot_state() -> StateSnapshot:
     """The sessions and intercepts open right now (used by the pytest plugin)."""
     return _session_stack.get(), _intercept_stack.get()
+
+
+def begin_test() -> StateSnapshot:
+    """Mark the start of a test (used by the pytest plugin).
+
+    Intercepts opened from now on, including by the test's function-scoped
+    fixtures, belong to this test and are taken over by its sessions.
+    """
+    snapshot = snapshot_state()
+    _test_baseline.set(snapshot[1])
+    return snapshot
+
+
+def end_test(
+    snapshot: StateSnapshot,
+) -> tuple[tuple[InvariantSession, ...], tuple[Intercept, ...]]:
+    """Mark the end of a test: close and return what it left open."""
+    _test_baseline.set(None)
+    leaked = leaked_since(snapshot)
+    restore_state(snapshot)
+    return leaked
 
 
 def leaked_since(

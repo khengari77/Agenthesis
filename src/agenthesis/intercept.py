@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 
     from agenthesis.properties import Invariant
 
+    # What an invariant session changes when it takes over an open Intercept:
+    # max_steps, max_tokens, max_llm_calls and the call policies.
+    AdoptedState = tuple[int | None, int | None, int | None, tuple[Invariant, ...]]
+
 
 class ToolStub:
     """Configures how an intercepted tool behaves."""
@@ -423,7 +427,11 @@ class Intercept:
 
         return self
 
-    def _validate_names(self, tools: dict[str, Callable[..., Any]]) -> None:
+    def _validate_names(
+        self,
+        tools: dict[str, Callable[..., Any]],
+        invariants: tuple[Invariant, ...] | None = None,
+    ) -> None:
         """Fail before installing anything if a name can't be intercepted.
 
         - Stubs configured before ``__enter__`` must name resolved tools.
@@ -440,7 +448,7 @@ class Intercept:
 
         if self._agent is None or self._explicit_tools is not None:
             return
-        for invariant in active_invariants():
+        for invariant in active_invariants() if invariants is None else invariants:
             for tool_name in invariant.tool_names():
                 if tool_name in tools:
                     continue
@@ -453,6 +461,36 @@ class Intercept:
                         "to Intercept."
                     )
                     raise InterceptError(msg)
+
+    def _adopt(self, invariants: tuple[Invariant, ...], limits: dict[str, int]) -> AdoptedState:
+        """Let an invariant session take over this already-open Intercept.
+
+        Used for an Intercept that a function-scoped fixture opened before the
+        test ran: the trace restarts so the session sees only its own calls,
+        and the session's runtime limits and call policies apply, as if the
+        Intercept had been opened inside the session. Returns the previous
+        limits and policies for :meth:`_release`.
+        """
+        self._validate_names(dict(self._originals), invariants)
+        saved = (self._max_steps, self._max_tokens, self._max_llm_calls, self._policies)
+        self._policies = invariants
+        self._start_time = time.monotonic()
+        self._calls.clear()
+        self._step_counter = 0
+        self._llm_call_counter = 0
+        self._token_counter = 0
+        self._trace = None
+        if "max_steps" in limits:
+            self._max_steps = limits["max_steps"]
+        if "max_tokens" in limits:
+            self._max_tokens = limits["max_tokens"]
+        if "max_llm_calls" in limits:
+            self._max_llm_calls = limits["max_llm_calls"]
+        return saved
+
+    def _release(self, saved: AdoptedState) -> None:
+        """Give an adopted Intercept back: put its previous limits and policies back."""
+        self._max_steps, self._max_tokens, self._max_llm_calls, self._policies = saved
 
     def _restore_tools(self) -> None:
         """Put the original tools back. Safe to call more than once."""
