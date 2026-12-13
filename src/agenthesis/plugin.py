@@ -14,13 +14,15 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from agenthesis._context import leaked_since, restore_state, snapshot_state
+from agenthesis._context import begin_test, end_test
 from agenthesis.live import LIVE_ATTR
 from agenthesis.report import render_failure
 from agenthesis.types import InvariantViolation
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
+
+    from agenthesis._context import StateSnapshot
 
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
 _RUNS_ATTR = "__agenthesis_runs__"
@@ -29,6 +31,7 @@ _EXAMPLE_LABELS = ("Failing test case:", "Falsifying example:")
 
 _runs_key = pytest.StashKey[int]()
 _passed_key = pytest.StashKey[list[str]]()
+_snapshot_key: pytest.StashKey[StateSnapshot] = pytest.StashKey()
 
 
 # ---------------------------------------------------------------------------
@@ -169,18 +172,38 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _agenthesis_isolate_state() -> Generator[None, None, None]:
-    """Guarantee that no Agenthesis session or Intercept outlives a test.
+def _agenthesis_isolate_state(request: pytest.FixtureRequest) -> None:
+    """Mark where this test's Agenthesis state starts.
 
-    Setup only records what is already open, such as an Intercept held by a
-    module-, class- or session-scoped fixture, and leaves it alone. If this
-    test leaves an Intercept or invariant session of its own open, teardown
-    restores its tools, removes it, and fails the test.
+    A plugin's autouse fixtures are set up after every wider-scoped fixture
+    and before the test's other function-scoped fixtures, including autouse
+    ones in conftest.py. So an Intercept opened after this point was opened
+    by the test or by one of its function-scoped fixtures, and an invariant
+    session takes it over. Intercepts already open, such as one held by a
+    module-, class- or session-scoped fixture, are left alone. The leak
+    check runs in ``pytest_runtest_teardown``, after every fixture of the
+    test has been torn down.
     """
-    snapshot = snapshot_state()
-    yield
-    sessions, intercepts = leaked_since(snapshot)
-    restore_state(snapshot)
+    request.node.stash[_snapshot_key] = begin_test()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
+    """Fail a test that leaves an Intercept or invariant session open.
+
+    This runs after all of the test's fixtures are torn down, so an Intercept
+    that a fixture closes in its own teardown is never reported. Whatever
+    the test did leave open is closed (tools restored) before the next test.
+    """
+    snapshot = item.stash.get(_snapshot_key, None)
+    leaked: tuple[tuple[object, ...], tuple[object, ...]] = ((), ())
+    try:
+        result = yield
+    finally:
+        if snapshot is not None:
+            del item.stash[_snapshot_key]
+            leaked = end_test(snapshot)
+    sessions, intercepts = leaked
     if sessions or intercepts:
         pytest.fail(
             f"Agenthesis state leaked out of the test: {len(intercepts)} open Intercept(s), "
@@ -188,6 +211,7 @@ def _agenthesis_isolate_state() -> Generator[None, None, None]:
             "so every Intercept is closed.",
             pytrace=False,
         )
+    return result
 
 
 @pytest.hookimpl(wrapper=True)
