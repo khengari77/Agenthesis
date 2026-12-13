@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from agenthesis._context import leaked_state, reset_state
+from agenthesis._context import leaked_since, restore_state, snapshot_state
 from agenthesis.live import LIVE_ATTR
 from agenthesis.report import render_failure
 from agenthesis.types import InvariantViolation
@@ -172,14 +172,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def _agenthesis_isolate_state() -> Generator[None, None, None]:
     """Guarantee that no Agenthesis session or Intercept outlives a test.
 
-    State left behind by a previous test is cleared before this one starts.
-    If this test leaves an Intercept or invariant session open, its tools are
-    restored, the state is cleared, and the test errors in teardown.
+    Setup only records what is already open, such as an Intercept held by a
+    module-, class- or session-scoped fixture, and leaves it alone. If this
+    test leaves an Intercept or invariant session of its own open, teardown
+    restores its tools, removes it, and fails the test.
     """
-    reset_state()
+    snapshot = snapshot_state()
     yield
-    sessions, intercepts = leaked_state()
-    reset_state()
+    sessions, intercepts = leaked_since(snapshot)
+    restore_state(snapshot)
     if sessions or intercepts:
         pytest.fail(
             f"Agenthesis state leaked out of the test: {len(intercepts)} open Intercept(s), "

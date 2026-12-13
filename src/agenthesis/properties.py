@@ -36,6 +36,10 @@ _INVARIANTS_ATTR = "__agenthesis_invariants__"
 _RUNS_ATTR = "__agenthesis_runs__"
 # Set by ac.live on its wrapper (agenthesis.live.LIVE_ATTR).
 _LIVE_ATTR = "__agenthesis_live__"
+# Set to the runner itself. functools.wraps copies attributes onto other
+# wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
+# from a user decorator that merely copied a runner's attributes.
+_RUNNER_ATTR = "__agenthesis_runner__"
 
 _MARKDOWN_JSON_RE = re.compile(
     r"^\s*```[a-zA-Z]*\s*\n(.*?)\n\s*```\s*$",
@@ -70,6 +74,7 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
 
     setattr(runner, _INVARIANTS_ATTR, invariants)
     setattr(runner, _RUNS_ATTR, runs)
+    setattr(runner, _RUNNER_ATTR, runner)
     return runner
 
 
@@ -77,40 +82,49 @@ def _is_hypothesis_test(fn: Any) -> bool:
     return bool(getattr(fn, "is_hypothesis_test", False)) and hasattr(fn, "hypothesis")
 
 
+def _rewrap(inner: Any, invariant: Invariant) -> Any:
+    """A new runner around inner's function, with inner's invariants plus this one.
+
+    If inner is not a runner, it gets a runner of its own. An existing runner
+    and its list of invariants are left as they are.
+    """
+    if getattr(inner, _RUNNER_ATTR, None) is not inner:
+        return _make_runner(inner, [invariant])
+    invariants = [*getattr(inner, _INVARIANTS_ATTR), invariant]
+    return _make_runner(getattr(inner, "__wrapped__"), invariants)  # noqa: B009
+
+
 def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     """Attach an invariant so that it is evaluated once per test run.
 
-    - fn already has a runner: add the invariant to it.
+    The function passed in, and any runner it already has, is never changed:
+
+    - fn is an invariant runner: return a new runner over the same function
+      with a copy of its invariants plus this one, so stacked decorators
+      share one session.
     - fn is an ``ac.live`` test: wrap the function it samples, so the
-      invariant is checked on every sample.
-    - fn is a Hypothesis test (the decorator sits above ``@given``): install the
+      invariant is checked on every sample. As with Hypothesis below, an
+      existing runner there is replaced by a new one, never appended to.
+    - fn is a Hypothesis test (the decorator sits above ``@given``): install a
       runner around Hypothesis's inner test, so the invariant is checked inside
       every example and a violation becomes a normal failing, shrinkable
-      example. Decorator order therefore does not matter.
-    - otherwise: wrap fn in a new runner.
+      example. Decorator order therefore does not matter. An existing inner
+      runner is replaced by a new one with a copied list, never appended to.
+    - otherwise, including a user decorator that copied a runner's attributes
+      with ``functools.wraps``: wrap fn in a runner of its own.
     """
+    if getattr(fn, _RUNNER_ATTR, None) is fn:
+        inner_fn: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
+        return _make_runner(inner_fn, [*getattr(fn, _INVARIANTS_ATTR), invariant])
+
     live = getattr(fn, _LIVE_ATTR, None)
     if live is not None:
         # An ac.live test (the decorator sits above @ac.live): check every sample.
-        inner_existing = getattr(live.inner, _INVARIANTS_ATTR, None)
-        if isinstance(inner_existing, list):
-            inner_existing.append(invariant)
-        else:
-            live.inner = _make_runner(live.inner, [invariant])
-        return fn
-
-    existing = getattr(fn, _INVARIANTS_ATTR, None)
-    if isinstance(existing, list):
-        existing.append(invariant)
+        live.inner = _rewrap(live.inner, invariant)
         return fn
 
     if _is_hypothesis_test(fn):
-        inner = fn.hypothesis.inner_test  # type: ignore[attr-defined]
-        inner_existing = getattr(inner, _INVARIANTS_ATTR, None)
-        if isinstance(inner_existing, list):
-            inner_existing.append(invariant)
-        else:
-            fn.hypothesis.inner_test = _make_runner(inner, [invariant])  # type: ignore[attr-defined]
+        fn.hypothesis.inner_test = _rewrap(fn.hypothesis.inner_test, invariant)  # type: ignore[attr-defined]
         return fn
 
     wrapped = getattr(fn, "__wrapped__", None)
@@ -328,21 +342,28 @@ class _MaxTokenCost(Invariant):
                 )
 
 
+def _require_jsonschema() -> Any:
+    try:
+        import jsonschema
+    except ImportError as e:
+        msg = (
+            "jsonschema is required for output_matches_schema. "
+            "Install with: pip install agenthesis[json]"
+        )
+        raise ImportError(msg) from e
+    return jsonschema
+
+
 class _OutputMatchesSchema(Invariant):
     name = "output_matches_schema"
 
     def __init__(self, schema: dict[str, Any]) -> None:
+        # Fail when the decorator is applied, before any agent (and LLM call) runs.
+        _require_jsonschema()
         self.schema = schema
 
     def check(self, session: InvariantSession, result: Any) -> None:
-        try:
-            import jsonschema
-        except ImportError as e:
-            msg = (
-                "jsonschema is required for output_matches_schema. "
-                "Install with: pip install agenthesis[json]"
-            )
-            raise ImportError(msg) from e
+        jsonschema = _require_jsonschema()
 
         output = _output_of(result)
         try:
