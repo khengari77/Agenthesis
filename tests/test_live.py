@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.cassette import Cassette
 from agenthesis.intercept import Intercept
 from agenthesis.live import LIVE_ATTR
@@ -46,7 +46,7 @@ class TestPassRate:
         good, bad = Flaky(5), Flaky(2)
         models = {"good": good, "bad": bad}
 
-        @ac.live(
+        @ah.live(
             cases=[{"name": "good"}, {"name": "bad"}],
             samples=5,
             min_pass=0.8,
@@ -75,7 +75,7 @@ class TestPassRate:
     def test_passes_at_the_threshold(self, tmp_path: Path) -> None:
         model = Flaky(4)
 
-        @ac.live(cases=[{"x": 1}], samples=5, min_pass=0.8, failures_dir=tmp_path)
+        @ah.live(cases=[{"x": 1}], samples=5, min_pass=0.8, failures_dir=tmp_path)
         def test_model(x: int) -> None:
             assert model()
 
@@ -87,7 +87,7 @@ class TestPassRate:
     def test_never_shrinks_or_replays_a_nondeterministic_agent(self, tmp_path: Path) -> None:
         calls: list[str] = []
 
-        @ac.live(
+        @ah.live(
             prompt=st.text(min_size=1),
             examples=3,
             samples=4,
@@ -110,7 +110,7 @@ class TestPassRate:
     def test_stops_once_the_threshold_is_out_of_reach(self, tmp_path: Path) -> None:
         calls = []
 
-        @ac.live(cases=[{"x": 1}], samples=5, min_pass=0.8, failures_dir=tmp_path)
+        @ah.live(cases=[{"x": 1}], samples=5, min_pass=0.8, failures_dir=tmp_path)
         def test_model(x: int) -> None:
             calls.append(x)
             raise ValueError("no")
@@ -123,7 +123,7 @@ class TestPassRate:
         seen: list[list[int]] = []
 
         def make() -> Any:
-            @ac.live(n=st.integers(), examples=4, samples=1, min_pass=0.0, failures_dir=tmp_path)
+            @ah.live(n=st.integers(), examples=4, samples=1, min_pass=0.0, failures_dir=tmp_path)
             def test_model(n: int) -> None:
                 seen[-1].append(n)
 
@@ -138,7 +138,7 @@ class TestPassRate:
     def test_cases_and_strategies_combine(self, tmp_path: Path) -> None:
         seen: list[int] = []
 
-        @ac.live(
+        @ah.live(
             cases=[{"n": -1}],
             n=st.integers(min_value=0),
             examples=2,
@@ -161,14 +161,14 @@ class TestInvariants:
             with Intercept(agent):
                 agent.run(times)
 
-        live = ac.live(
+        live = ah.live(
             cases=[{"times": 1}, {"times": 2}],
             samples=3,
             min_pass=1.0,
             stop_early=False,
             failures_dir=tmp_path,
         )
-        limit = ac.max_steps(1)
+        limit = ah.max_steps(1)
         test_model = limit(live(body)) if above else live(limit(body))
 
         with pytest.raises(LiveEvaluationError) as excinfo:
@@ -184,22 +184,22 @@ class TestFailures:
     def test_failing_inputs_are_saved_and_cleared(self, tmp_path: Path) -> None:
         broken = {"value": True}
 
-        @ac.live(cases=[{"q": "a"}, {"q": "b"}], samples=2, min_pass=1.0, failures_dir=tmp_path)
+        @ah.live(cases=[{"q": "a"}, {"q": "b"}], samples=2, min_pass=1.0, failures_dir=tmp_path)
         def test_model(q: str) -> None:
             assert not (broken["value"] and q == "b")
 
         with pytest.raises(LiveEvaluationError, match="Failing inputs saved to"):
             test_model()
-        assert ac.live_failures(test_model) == [{"q": "b"}]
+        assert ah.live_failures(test_model) == [{"q": "b"}]
         state = getattr(test_model, LIVE_ATTR)
-        assert ac.live_failures(state.test_id, failures_dir=tmp_path) == [{"q": "b"}]
+        assert ah.live_failures(state.test_id, failures_dir=tmp_path) == [{"q": "b"}]
 
         broken["value"] = False
         test_model()
-        assert ac.live_failures(test_model) == []
+        assert ah.live_failures(test_model) == []
 
     def test_non_json_inputs_are_reported_not_saved(self, tmp_path: Path) -> None:
-        @ac.live(cases=[{"q": object()}], samples=1, min_pass=1.0, failures_dir=tmp_path)
+        @ah.live(cases=[{"q": object()}], samples=1, min_pass=1.0, failures_dir=tmp_path)
         def test_model(q: object) -> None:
             raise AssertionError
 
@@ -210,7 +210,7 @@ class TestFailures:
     def test_failures_dir_none_saves_nothing(self, tmp_path: Path, monkeypatch: Any) -> None:
         monkeypatch.chdir(tmp_path)
 
-        @ac.live(cases=[{"q": 1}], samples=1, failures_dir=None)
+        @ah.live(cases=[{"q": 1}], samples=1, failures_dir=None)
         def test_model(q: int) -> None:
             raise AssertionError
 
@@ -219,7 +219,7 @@ class TestFailures:
         assert list(tmp_path.iterdir()) == []
 
     def test_replay_failures_in_harness_mode(self, tmp_path: Path) -> None:
-        @ac.live(cases=[{"q": "ok"}, {"q": "boom"}], samples=1, min_pass=1.0, failures_dir=tmp_path)
+        @ah.live(cases=[{"q": "ok"}, {"q": "boom"}], samples=1, min_pass=1.0, failures_dir=tmp_path)
         def test_live_model(q: str) -> None:
             assert q != "boom"
 
@@ -227,9 +227,9 @@ class TestFailures:
             test_live_model()
 
         replayed: list[str] = []
-        failures = [case["q"] for case in ac.live_failures(test_live_model)]
+        failures = [case["q"] for case in ah.live_failures(test_live_model)]
 
-        @ac.given(q=st.sampled_from(failures))
+        @ah.given(q=st.sampled_from(failures))
         def test_scripted(q: str) -> None:
             replayed.append(q)
 
@@ -251,7 +251,7 @@ class TestCassetteScope:
         seen: list[int] = []
 
         def make() -> Any:
-            @ac.live(cases=[{"p": "x"}], samples=3, min_pass=0.0, failures_dir=tmp_path)
+            @ah.live(cases=[{"p": "x"}], samples=3, min_pass=0.0, failures_dir=tmp_path)
             def test_model(p: str) -> None:
                 seen.append(wrapped(p))
 
@@ -270,46 +270,46 @@ class TestCassetteScope:
 class TestValidation:
     def test_arguments(self) -> None:
         with pytest.raises(ValueError, match="samples"):
-            ac.live(cases=[{}], samples=0)
+            ah.live(cases=[{}], samples=0)
         with pytest.raises(ValueError, match="min_pass"):
-            ac.live(cases=[{}], min_pass=1.5)
+            ah.live(cases=[{}], min_pass=1.5)
         with pytest.raises(ValueError, match="examples"):
-            ac.live(x=st.integers(), examples=0)
+            ah.live(x=st.integers(), examples=0)
         with pytest.raises(ValueError, match="needs inputs"):
-            ac.live()
+            ah.live()
         with pytest.raises(TypeError, match="must be a strategy"):
-            ac.live(x=[1, 2])  # type: ignore[arg-type]
+            ah.live(x=[1, 2])  # type: ignore[arg-type]
 
     def test_inputs_must_be_parameters(self) -> None:
         with pytest.raises(TypeError, match=r"\['y'\] aren't parameters"):
 
-            @ac.live(cases=[{"y": 1}])
+            @ah.live(cases=[{"y": 1}])
             def test_model(x: int) -> None: ...
 
     def test_async_tests_are_refused(self) -> None:
         with pytest.raises(TypeError, match="async"):
 
-            @ac.live(cases=[{"x": 1}])
+            @ah.live(cases=[{"x": 1}])
             async def test_model(x: int) -> None: ...
 
     def test_cannot_wrap_a_hypothesis_test(self) -> None:
         with pytest.raises(AgenthesisError, match="Hypothesis @given test"):
 
-            @ac.live(cases=[{}])
+            @ah.live(cases=[{}])
             @given(st.integers())
             def test_model(x: int) -> None: ...
 
     def test_cannot_be_given_to_hypothesis(self) -> None:
-        with pytest.raises(AgenthesisError, match="is an ac.live test"):
+        with pytest.raises(AgenthesisError, match="is an ah.live test"):
 
-            @ac.given(st.integers())
-            @ac.live(cases=[{"x": 1}])
+            @ah.given(st.integers())
+            @ah.live(cases=[{"x": 1}])
             def test_model(x: int, y: int) -> None: ...
 
 
 LIVE_TEST_FILE = """
 import pytest
-import agenthesis as ac
+import agenthesis as ah
 from hypothesis import strategies as st
 
 
@@ -319,7 +319,7 @@ def greeting():
 
 
 class TestLive:
-    @ac.live(name=st.sampled_from(["ann", "bo"]), examples=2, samples=3, failures_dir=None)
+    @ah.live(name=st.sampled_from(["ann", "bo"]), examples=2, samples=3, failures_dir=None)
     def test_with_fixture(self, greeting, name):
         assert greeting == "hello"
         assert name in ("ann", "bo")

@@ -25,7 +25,7 @@ _SETTINGS_NAMES = frozenset(inspect.signature(settings.__init__).parameters) - {
 
 
 def _effective_settings(user: settings | None, overrides: dict[str, Any]) -> settings:
-    """Agent defaults, then the test's own ``@settings``, then ``ac.given`` kwargs.
+    """Agent defaults, then the test's own ``@settings``, then ``ah.given`` kwargs.
 
     A ``hypothesis.settings`` object doesn't record which values were passed
     explicitly, so a value in the test's ``@settings`` counts as set when it
@@ -49,8 +49,8 @@ _NONDETERMINISTIC_HINT = (
     "The test didn't fail the same way when Hypothesis ran the same input again, so the "
     "agent (usually a live model) isn't deterministic and Hypothesis can't confirm or "
     "shrink the failure. To test the agent's own code, script the model with "
-    "ac.ScriptedLLM (ScriptedChatModel for LangChain). To measure a live model, use "
-    "@ac.live(samples=..., min_pass=...), which reports a pass rate instead."
+    "ah.ScriptedLLM (ScriptedChatModel for LangChain). To measure a live model, use "
+    "@ah.live(samples=..., min_pass=...), which reports a pass rate instead."
 )
 
 
@@ -90,10 +90,10 @@ def given(*args: Any, **kwargs: Any) -> Callable[..., Any]:
     Override them with Hypothesis settings as keyword arguments, which are
     merged over the defaults::
 
-        @ac.given(prompt=ac.st.adversarial_prompts(), max_examples=50)
+        @ah.given(prompt=ah.st.adversarial_prompts(), max_examples=50)
 
-    A ``@settings(...)`` placed *below* ``@ac.given`` (closer to the function)
-    is merged the same way. A ``@settings(...)`` placed *above* ``@ac.given``
+    A ``@settings(...)`` placed *below* ``@ah.given`` (closer to the function)
+    is merged the same way. A ``@settings(...)`` placed *above* ``@ah.given``
     is rejected by Hypothesis, because the function already has settings.
 
     A keyword argument whose value is a strategy is always passed to
@@ -102,7 +102,7 @@ def given(*args: Any, **kwargs: Any) -> Callable[..., Any]:
     If the test doesn't fail the same way when Hypothesis replays an input
     (a live model), Hypothesis's ``FlakyFailure`` is raised as
     :class:`~agenthesis.types.NondeterministicAgentError`, which says to use
-    a scripted model or ``@ac.live``.
+    a scripted model or ``@ah.live``.
     """
     overrides = {
         key: kwargs.pop(key)
@@ -113,14 +113,14 @@ def given(*args: Any, **kwargs: Any) -> Callable[..., Any]:
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         if getattr(fn, "__agenthesis_live__", None) is not None:
             msg = (
-                f"{fn.__qualname__} is an ac.live test; it draws its own inputs and must "
-                "not be shrunk. Put the strategies in ac.live(...) instead of @ac.given."
+                f"{fn.__qualname__} is an ah.live test; it draws its own inputs and must "
+                "not be shrunk. Put the strategies in ah.live(...) instead of @ah.given."
             )
             raise AgenthesisError(msg)
         wrapped: Any = _hypothesis_given(*args, **kwargs)(fn)
         wrapped.__agenthesis_given__ = True  # lets the pytest plugin spot Agenthesis tests
         if getattr(wrapped, "_hypothesis_internal_settings_applied", False):
-            # The test has its own @settings (below @ac.given): merge over it.
+            # The test has its own @settings (below @ah.given): merge over it.
             user = wrapped._hypothesis_internal_use_settings
             wrapped._hypothesis_internal_use_settings = _effective_settings(user, overrides)
         else:

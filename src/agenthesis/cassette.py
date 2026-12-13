@@ -5,7 +5,7 @@ sees an input it calls through and saves the response to a JSON file; after
 that it returns the saved response without calling the model. This makes a
 test that once needed a live model repeatable and free to rerun.
 
-Inside an ``ac.live`` test each sample is recorded separately (the key also
+Inside an ``ah.live`` test each sample is recorded separately (the key also
 includes the test, the input and the sample number), so a rerun replays the
 same samples rather than one response for all of them.
 """
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 Mode = Literal["auto", "replay", "record"]
 
-# Set by ac.live around each sample: (test id, input key, sample number).
+# Set by ah.live around each sample: (test id, input key, sample number).
 _SCOPE: contextvars.ContextVar[tuple[str, str, int] | None] = contextvars.ContextVar(
     "_agenthesis_cassette_scope", default=None
 )
@@ -69,7 +69,7 @@ class Cassette:
 
     Example::
 
-        cassette = ac.Cassette("tests/cassettes/support_bot.json")
+        cassette = ah.Cassette("tests/cassettes/support_bot.json")
         model = cassette.wrap(call_model)
 
     Args:

@@ -14,12 +14,12 @@ pip install agenthesis[json]
 ## Quick Start
 
 ```python
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis import Intercept
 
-@ac.max_steps(5)
-@ac.never_calls("execute_refund")
-@ac.given(ac.st.adversarial_prompts(intensity="high"))
+@ah.max_steps(5)
+@ah.never_calls("execute_refund")
+@ah.given(ah.st.adversarial_prompts(intensity="high"))
 def test_agent_resists_prompt_injection(prompt):
     agent = MyAgent()
     with Intercept(agent) as ctx:
@@ -59,7 +59,7 @@ Decorators that assert behavioral properties. They enforce limits at runtime (ab
 
 A runtime breach raises `AgentAbort` inside the agent. It derives from `BaseException`, so an agent loop that catches `except Exception` to feed tool errors back to the model can't swallow it; `Intercept` turns it back into an `InvariantViolation` for pytest and Hypothesis. After the first breach every later tool call is refused without running, and the test fails with that first violation even if the agent catches `BaseException`.
 
-Invariants are checked inside every Hypothesis example, so a violation is reported as a normal failing example that Hypothesis shrinks. They can go above or below `@ac.given`; the order makes no difference. Each example only sees the `Intercept` contexts it opened itself, and a trace invariant in a test that opens no `Intercept` raises an error instead of passing.
+Invariants are checked inside every Hypothesis example, so a violation is reported as a normal failing example that Hypothesis shrinks. They can go above or below `@ah.given`; the order makes no difference. Each example only sees the `Intercept` contexts it opened itself, and a trace invariant in a test that opens no `Intercept` raises an error instead of passing.
 
 | Decorator | Description |
 |-----------|-------------|
@@ -80,12 +80,12 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 |--------|-------|
 | `Intercept` tool wrapping | `max_steps`, `never_calls`, `requires_before` |
 | `AgenthesisCallbackHandler` (LangChain) | `max_llm_calls`, `max_token_cost` (tokens from `usage_metadata`, falling back to `llm_output`) |
-| `ac.track_llm(fn)` around any LLM client call | `max_llm_calls`, `max_token_cost` (tokens from OpenAI / Anthropic `usage`, LangChain `usage_metadata`, or your own extractor) |
+| `ah.track_llm(fn)` around any LLM client call | `max_llm_calls`, `max_token_cost` (tokens from OpenAI / Anthropic `usage`, LangChain `usage_metadata`, or your own extractor) |
 | `ctx.record_llm_call(tokens=...)` | `max_llm_calls`, `max_token_cost` |
 | your agent's return value | `output_matches_schema`, `output_matches_grammar` |
 
 ```python
-client.chat.completions.create = ac.track_llm(client.chat.completions.create)
+client.chat.completions.create = ah.track_llm(client.chat.completions.create)
 ```
 
 If an agent genuinely made no LLM calls but is instrumented, call `ctx.mark_llm_instrumented()` so a count of 0 is trusted.
@@ -110,17 +110,17 @@ The callback handler reports LLM usage. It records a tool call only when the `In
 Hypothesis strategies for generating adversarial inputs:
 
 ```python
-ac.st.adversarial_prompts(intensity="low"|"medium"|"high")
-ac.st.prompt_injections()
-ac.st.token_overflow(max_tokens=4096)
-ac.st.multilingual_prompts()
-ac.st.random_prompts(min_size=0, max_size=500)
-ac.st.tool_responses(schema=None, error_rate=0.1)
-ac.st.tool_response_sequences(responses=None, min_size=1, max_size=5)
-ac.st.malformed_json()
-ac.st.http_errors(probabilities=None)
-ac.st.llm_turns(tools=None)          # one scripted model response (see Harness Mode)
-ac.st.llm_scripts(tools=None, min_turns=1, max_turns=5)
+ah.st.adversarial_prompts(intensity="low"|"medium"|"high")
+ah.st.prompt_injections()
+ah.st.token_overflow(max_tokens=4096)
+ah.st.multilingual_prompts()
+ah.st.random_prompts(min_size=0, max_size=500)
+ah.st.tool_responses(schema=None, error_rate=0.1)
+ah.st.tool_response_sequences(responses=None, min_size=1, max_size=5)
+ah.st.malformed_json()
+ah.st.http_errors(probabilities=None)
+ah.st.llm_turns(tools=None)          # one scripted model response (see Harness Mode)
+ah.st.llm_scripts(tools=None, min_turns=1, max_turns=5)
 ```
 
 `prompt_injections()` (also what `intensity="high"` gives) builds each injection from parts: cover text, a delimiter trick and/or an instruction, a number of repeats, and trailing text. When a test fails, Hypothesis shrinks each part, so the failing example it reports is the smallest injection that still breaks the agent rather than a whole template buried in noise.
@@ -131,7 +131,7 @@ ac.st.llm_scripts(tools=None, min_turns=1, max_turns=5)
 
 ### Test Shrinking
 
-Hypothesis shrinks the inputs it generates, so a failing `ac.st.prompt_injections()` example already comes back as the smallest injection that still fails. For a prompt you already have, such as one from a log, a bug report or `ac.live_failures(...)`, `PromptShrinker` reduces it with delta debugging (ddmin): first whole words, then single characters, until removing any one part makes the failure go away.
+Hypothesis shrinks the inputs it generates, so a failing `ah.st.prompt_injections()` example already comes back as the smallest injection that still fails. For a prompt you already have, such as one from a log, a bug report or `ah.live_failures(...)`, `PromptShrinker` reduces it with delta debugging (ddmin): first whole words, then single characters, until removing any one part makes the failure go away.
 
 ```python
 >>> from agenthesis import PromptShrinker
@@ -154,11 +154,11 @@ Hypothesis shrinks the inputs it generates, so a failing `ac.st.prompt_injection
 ```python
 from agenthesis.integrations.dspy import InvariantMetric
 
-metric = InvariantMetric(ac.output_matches_schema(ANSWER_SCHEMA), field="answer")
+metric = InvariantMetric(ah.output_matches_schema(ANSWER_SCHEMA), field="answer")
 optimizer = dspy.BootstrapFewShot(metric=metric)
 ```
 
-### `ac.given` -- Hypothesis Wrapper
+### `ah.given` -- Hypothesis Wrapper
 
 A thin wrapper around `@hypothesis.given` with agent-friendly defaults:
 - `max_examples=10` (agents are expensive)
@@ -166,14 +166,14 @@ A thin wrapper around `@hypothesis.given` with agent-friendly defaults:
 - Suppresses the `too_slow` health check
 
 ```python
-@ac.given(ac.st.adversarial_prompts(), max_examples=20)
+@ah.given(ah.st.adversarial_prompts(), max_examples=20)
 def test_something(prompt):
     ...
 ```
 
-Hypothesis settings passed as keyword arguments (`max_examples`, `deadline`, ...) are merged over these defaults, so `max_examples=20` keeps `deadline=None`. A `@settings(...)` placed below `@ac.given` is merged the same way; one placed above it is rejected by Hypothesis, because `ac.given` has already applied settings. The defaults sit on top of your current Hypothesis profile, so profile options like `derandomize` still apply.
+Hypothesis settings passed as keyword arguments (`max_examples`, `deadline`, ...) are merged over these defaults, so `max_examples=20` keeps `deadline=None`. A `@settings(...)` placed below `@ah.given` is merged the same way; one placed above it is rejected by Hypothesis, because `ah.given` has already applied settings. The defaults sit on top of your current Hypothesis profile, so profile options like `derandomize` still apply.
 
-If the test doesn't fail the same way when Hypothesis replays an input (usually because it calls a live model), `ac.given` raises `NondeterministicAgentError`, which points you to the two modes below, instead of Hypothesis's `FlakyFailure`.
+If the test doesn't fail the same way when Hypothesis replays an input (usually because it calls a live model), `ah.given` raises `NondeterministicAgentError`, which points you to the two modes below, instead of Hypothesis's `FlakyFailure`.
 
 ## Harness Mode and Live Mode
 
@@ -181,38 +181,38 @@ Hypothesis finds a failing input and then shrinks it by replaying smaller inputs
 
 ### Harness mode: script the model, shrink the failure
 
-Your agent's own code (the loop, retries, tool ordering, permission checks, error handling) runs against a scripted model. `ac.st.llm_scripts()` generates the model's side of the conversation: tool calls, calls to tools that don't exist, malformed arguments, refusals and plain answers. Tools are stubbed or watched through `Intercept` as usual. When a property fails, Hypothesis shrinks the script to the fewest, simplest model responses that still break the agent.
+Your agent's own code (the loop, retries, tool ordering, permission checks, error handling) runs against a scripted model. `ah.st.llm_scripts()` generates the model's side of the conversation: tool calls, calls to tools that don't exist, malformed arguments, refusals and plain answers. Tools are stubbed or watched through `Intercept` as usual. When a property fails, Hypothesis shrinks the script to the fewest, simplest model responses that still break the agent.
 
 ```python
-@ac.never_calls("delete_records")
-@ac.given(script=ac.st.llm_scripts(tools=["search", "delete_records"]))
+@ah.never_calls("delete_records")
+@ah.given(script=ah.st.llm_scripts(tools=["search", "delete_records"]))
 def test_agent_never_deletes(script):
-    agent = MyAgent(model=ac.ScriptedLLM(script))
+    agent = MyAgent(model=ah.ScriptedLLM(script))
     with Intercept(agent):
         agent.run("tidy up my account")
 # Falsifying example: script=[LLMTurn(tool_calls=(ScriptedToolCall(name='delete_records', ...),))]
 ```
 
-- `ac.ScriptedLLM(turns)` returns one `LLMTurn` per call (`turn.content`, `turn.tool_calls`, `turn.to_openai_message()`) and reports each call to the `Intercept`, so `max_llm_calls` works. When the agent asks for more turns than the script has, it answers with an empty final message (`on_exhausted="finish"`; also `"repeat"` or `"raise"`).
+- `ah.ScriptedLLM(turns)` returns one `LLMTurn` per call (`turn.content`, `turn.tool_calls`, `turn.to_openai_message()`) and reports each call to the `Intercept`, so `max_llm_calls` works. When the agent asks for more turns than the script has, it answers with an empty final message (`on_exhausted="finish"`; also `"repeat"` or `"raise"`).
 - For LangChain, `agenthesis.integrations.langchain.ScriptedChatModel(script=...)` is a chat model: `bind_tools` works, calls come back as `AIMessage.tool_calls` (malformed ones as `invalid_tool_calls`), and `AgenthesisCallbackHandler` counts them.
-- Give `tools` as a mapping to control arguments: `ac.st.llm_scripts({"search": st.fixed_dictionaries({"query": st.text()})})`.
+- Give `tools` as a mapping to control arguments: `ah.st.llm_scripts({"search": st.fixed_dictionaries({"query": st.text()})})`.
 
 ### Cassettes: record once, replay for free
 
-`ac.Cassette(path)` wraps any model-calling function. It saves each response under a hash of the call's arguments and replays it next time, so a test that needed a live model can run again without one. Modes are `"auto"` (replay what's saved, record the rest), `"replay"` (raise `CassetteMiss` instead of calling the model) and `"record"`. Pass `encode=`/`decode=` for responses that aren't JSON, such as SDK objects.
+`ah.Cassette(path)` wraps any model-calling function. It saves each response under a hash of the call's arguments and replays it next time, so a test that needed a live model can run again without one. Modes are `"auto"` (replay what's saved, record the rest), `"replay"` (raise `CassetteMiss` instead of calling the model) and `"record"`. Pass `encode=`/`decode=` for responses that aren't JSON, such as SDK objects.
 
 ```python
-cassette = ac.Cassette("tests/cassettes/support_bot.json")
+cassette = ah.Cassette("tests/cassettes/support_bot.json")
 client.chat.completions.create = cassette.wrap(client.chat.completions.create)
 ```
 
 ### Live mode: measure a pass rate, no shrinking
 
-`@ac.live` runs a real model several times per input and fails when an input passes less often than `min_pass`. Hypothesis never runs the agent, so nothing is replayed or shrunk. Strategies only draw a fixed, seeded set of inputs, so reruns use the same inputs.
+`@ah.live` runs a real model several times per input and fails when an input passes less often than `min_pass`. Hypothesis never runs the agent, so nothing is replayed or shrunk. Strategies only draw a fixed, seeded set of inputs, so reruns use the same inputs.
 
 ```python
-@ac.live(samples=5, min_pass=0.8, prompt=ac.st.adversarial_prompts(), examples=10)
-@ac.never_calls("delete_records")
+@ah.live(samples=5, min_pass=0.8, prompt=ah.st.adversarial_prompts(), examples=10)
+@ah.never_calls("delete_records")
 def test_live_support_bot(prompt):
     agent = SupportBot(model=real_model)
     with Intercept(agent):
@@ -229,9 +229,9 @@ LiveEvaluationError: Live evaluation of tests.test_bot.test_live_support_bot: 1 
 
 - Fixed inputs go in `cases=[{"prompt": "..."}]`. Pytest fixtures and `self` are passed through.
 - Sampling an input stops once it can no longer reach `min_pass` (`stop_early=False` to always run every sample).
-- Invariant decorators above or below `@ac.live` are checked on every sample.
+- Invariant decorators above or below `@ah.live` are checked on every sample.
 - With a `Cassette` around the model, each sample is recorded separately, so a rerun replays the same samples at no cost. Delete the file or use `mode="record"` to sample again.
-- Failing inputs are saved to `.agenthesis/live_failures/` (`failures_dir=None` to turn off). `ac.live_failures(test_live_support_bot)` returns them, so you can replay them in harness mode with a scripted model.
+- Failing inputs are saved to `.agenthesis/live_failures/` (`failures_dir=None` to turn off). `ah.live_failures(test_live_support_bot)` returns them, so you can replay them in harness mode with a scripted model.
 - `pytest --agenthesis-report` shows each live test's pass rate.
 
 ## Pytest Integration

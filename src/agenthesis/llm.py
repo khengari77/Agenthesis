@@ -72,7 +72,7 @@ def track_llm[**P, R](
 
     Example::
 
-        client.chat.completions.create = ac.track_llm(client.chat.completions.create)
+        client.chat.completions.create = ah.track_llm(client.chat.completions.create)
 
     Each call records one LLM call. Tokens come from ``tokens(response)`` if
     given, otherwise from :func:`extract_token_usage`. With no open Intercept

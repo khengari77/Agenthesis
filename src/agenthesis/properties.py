@@ -34,7 +34,7 @@ R = TypeVar("R")
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
 # A one-item list on each runner counting how many times it ran (examples).
 _RUNS_ATTR = "__agenthesis_runs__"
-# Set by ac.live on its wrapper (agenthesis.live.LIVE_ATTR).
+# Set by ah.live on its wrapper (agenthesis.live.LIVE_ATTR).
 _LIVE_ATTR = "__agenthesis_live__"
 
 _MARKDOWN_JSON_RE = re.compile(
@@ -81,7 +81,7 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     """Attach an invariant so that it is evaluated once per test run.
 
     - fn already has a runner: add the invariant to it.
-    - fn is an ``ac.live`` test: wrap the function it samples, so the
+    - fn is an ``ah.live`` test: wrap the function it samples, so the
       invariant is checked on every sample.
     - fn is a Hypothesis test (the decorator sits above ``@given``): install the
       runner around Hypothesis's inner test, so the invariant is checked inside
@@ -91,7 +91,7 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     """
     live = getattr(fn, _LIVE_ATTR, None)
     if live is not None:
-        # An ac.live test (the decorator sits above @ac.live): check every sample.
+        # An ah.live test (the decorator sits above @ah.live): check every sample.
         inner_existing = getattr(live.inner, _INVARIANTS_ATTR, None)
         if isinstance(inner_existing, list):
             inner_existing.append(invariant)
@@ -132,7 +132,7 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
 
 
 _LLM_SOURCES = (
-    "AgenthesisCallbackHandler (LangChain), ac.track_llm(...) around your LLM client "
+    "AgenthesisCallbackHandler (LangChain), ah.track_llm(...) around your LLM client "
     "call, or ctx.record_llm_call(tokens=...)"
 )
 

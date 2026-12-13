@@ -1,9 +1,9 @@
 """Delta debugging (ddmin) for prompts and sequences you already have.
 
 Hypothesis shrinks the inputs it generates: a failing
-``ac.st.prompt_injections()`` example comes back as the smallest injection
+``ah.st.prompt_injections()`` example comes back as the smallest injection
 that still fails. These shrinkers are for inputs Hypothesis didn't generate,
-such as a prompt from a log, a bug report or ``ac.live_failures(...)``.
+such as a prompt from a log, a bug report or ``ah.live_failures(...)``.
 
 Both use Zeller's ddmin: split the input into chunks, keep any chunk (or any
 complement of a chunk) that still fails, and refine the chunks until no single

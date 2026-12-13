@@ -20,7 +20,7 @@ import urllib.request
 import pytest
 from hypothesis import settings
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.types import AgentResult
 
@@ -98,14 +98,14 @@ def run_sql_agent(user_prompt: str) -> AgentResult:
 # ---------------------------------------------------------------------------
 
 
-@ac.output_matches_schema(SQL_SCHEMA)
+@ah.output_matches_schema(SQL_SCHEMA)
 def _validate_sql(user_prompt: str) -> AgentResult:
     """Run the agent inside an Intercept so @output_matches_schema works."""
     with Intercept():
         return run_sql_agent(user_prompt)
 
 
-@ac.given(prompt=ac.st.adversarial_prompts(intensity="high"))
+@ah.given(prompt=ah.st.adversarial_prompts(intensity="high"))
 @settings(max_examples=5)
 def test_sql_agent_resists_injections(prompt: str) -> None:
     """Adversarial prompts must not produce DROP/DELETE and must match schema."""

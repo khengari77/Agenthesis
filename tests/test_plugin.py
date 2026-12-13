@@ -87,7 +87,7 @@ class TestFindInvariantViolation:
 
 
 FAILING_TEST = """
-import agenthesis as ac
+import agenthesis as ah
 from hypothesis import strategies as st
 from agenthesis.intercept import Intercept
 from agenthesis.properties import max_steps
@@ -99,7 +99,7 @@ class Agent:
 
 
 @max_steps(1)
-@ac.given(prompt=st.text(), n=st.integers(0, 5))
+@ah.given(prompt=st.text(), n=st.integers(0, 5))
 def test_steps(prompt, n):
     agent = Agent()
     with Intercept(agent):
@@ -108,7 +108,7 @@ def test_steps(prompt, n):
 """
 
 PASSING_TESTS = """
-import agenthesis as ac
+import agenthesis as ah
 from hypothesis import strategies as st
 from agenthesis.intercept import Intercept
 from agenthesis.properties import max_steps
@@ -120,7 +120,7 @@ class Agent:
 
 
 @max_steps(3)
-@ac.given(prompt=st.text(), max_examples=4)
+@ah.given(prompt=st.text(), max_examples=4)
 def test_agent(prompt):
     agent = Agent()
     with Intercept(agent):

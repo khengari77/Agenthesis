@@ -1,7 +1,7 @@
 """Live mode: run a real model several times per input and check its pass rate.
 
 Hypothesis can only shrink a test that fails the same way every time it
-replays an input, and a live model doesn't. ``@ac.live`` therefore never hands
+replays an input, and a live model doesn't. ``@ah.live`` therefore never hands
 the agent to Hypothesis. It runs every input ``samples`` times, counts how
 often the test passes, and fails when an input passes less often than
 ``min_pass``. Inputs come from ``cases=[...]`` and/or strategies; strategies
@@ -11,12 +11,12 @@ inputs come back on every run), never to shrink.
 Failing inputs are saved, so you can replay them in harness mode with a
 scripted model::
 
-    @ac.live(samples=5, min_pass=0.8, prompt=ac.st.adversarial_prompts())
-    @ac.never_calls("delete_records")
+    @ah.live(samples=5, min_pass=0.8, prompt=ah.st.adversarial_prompts())
+    @ah.never_calls("delete_records")
     def test_live_support_bot(prompt):
         ...
 
-    @ac.given(prompt=st.sampled_from(ac.live_failures(test_live_support_bot) or ["hi"]))
+    @ah.given(prompt=st.sampled_from(ah.live_failures(test_live_support_bot) or ["hi"]))
     def test_replay_failures(prompt): ...
 """
 
@@ -68,7 +68,7 @@ class CaseResult:
 
 @dataclass
 class LiveReport:
-    """The result of one run of an ``ac.live`` test."""
+    """The result of one run of an ``ah.live`` test."""
 
     test_id: str
     samples: int
@@ -123,7 +123,7 @@ class LiveReport:
         if self.saved_to is not None:
             lines.append(
                 f"Failing inputs saved to {self.saved_to}. Replay them with a scripted model "
-                "via ac.live_failures(...)."
+                "via ah.live_failures(...)."
             )
         if self.unsaved:
             lines.append(f"{self.unsaved} failing inputs weren't saved because they aren't JSON.")
@@ -171,7 +171,7 @@ def _wraps_hypothesis(fn: Any) -> bool:
 
 
 class _LiveTest:
-    """State behind an ``ac.live`` test. Invariant decorators wrap ``inner``."""
+    """State behind an ``ah.live`` test. Invariant decorators wrap ``inner``."""
 
     def __init__(
         self,
@@ -313,7 +313,7 @@ def live(
             once, with a fixed seed, so reruns use the same inputs.
 
     Other parameters of the test (``self``, pytest fixtures) are passed
-    through. Invariant decorators can go above or below ``@ac.live``; they're
+    through. Invariant decorators can go above or below ``@ah.live``; they're
     checked on every sample.
     """
     if samples < 1:
@@ -328,23 +328,23 @@ def live(
     for name, value in strategies.items():
         if not isinstance(value, st.SearchStrategy):
             msg = (
-                f"ac.live({name}=...) must be a strategy, got {type(value).__name__}. "
+                f"ah.live({name}=...) must be a strategy, got {type(value).__name__}. "
                 "Pass fixed inputs as cases=[{...}]."
             )
             raise TypeError(msg)
     explicit = [dict(case) for case in (cases or [])]
     if not explicit and not strategies:
-        msg = "ac.live needs inputs: pass cases=[{...}] and/or strategies as keyword arguments"
+        msg = "ah.live needs inputs: pass cases=[{...}] and/or strategies as keyword arguments"
         raise ValueError(msg)
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         if inspect.iscoroutinefunction(fn):
-            msg = "ac.live doesn't support async tests yet; call your async agent with asyncio.run"
+            msg = "ah.live doesn't support async tests yet; call your async agent with asyncio.run"
             raise TypeError(msg)
         if _wraps_hypothesis(fn):
             msg = (
-                f"{fn.__qualname__} is a Hypothesis @given test. ac.live runs a live model "
-                "without Hypothesis (so nothing is shrunk); pass the strategies to ac.live "
+                f"{fn.__qualname__} is a Hypothesis @given test. ah.live runs a live model "
+                "without Hypothesis (so nothing is shrunk); pass the strategies to ah.live "
                 "instead of @given."
             )
             raise AgenthesisError(msg)
@@ -355,7 +355,7 @@ def live(
             names |= set(case)
         unknown = sorted(n for n in names if n not in signature.parameters)
         if unknown:
-            msg = f"ac.live inputs {unknown} aren't parameters of {fn.__qualname__}"
+            msg = f"ah.live inputs {unknown} aren't parameters of {fn.__qualname__}"
             raise TypeError(msg)
 
         state = _LiveTest(
@@ -379,7 +379,7 @@ def live(
                 )
                 raise LiveEvaluationError(report.render()) from cause
 
-        # The inputs come from ac.live, so pytest mustn't look for fixtures with their names.
+        # The inputs come from ah.live, so pytest mustn't look for fixtures with their names.
         wrapper.__signature__ = signature.replace(  # type: ignore[attr-defined]
             parameters=[p for p in signature.parameters.values() if p.name not in names]
         )
@@ -397,10 +397,10 @@ def live_failures(
     *,
     failures_dir: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Inputs that failed the last run of an ``ac.live`` test, as keyword-argument dicts.
+    """Inputs that failed the last run of an ``ah.live`` test, as keyword-argument dicts.
 
     Args:
-        test: The ``ac.live`` test function, or its id (``module.qualname``).
+        test: The ``ah.live`` test function, or its id (``module.qualname``).
         failures_dir: Where they were saved. Defaults to the test's own
             ``failures_dir``, else ``.agenthesis/live_failures``.
 

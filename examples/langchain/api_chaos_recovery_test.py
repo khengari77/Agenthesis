@@ -20,7 +20,7 @@ import urllib.request
 import pytest
 from hypothesis import settings
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.integrations.langchain import LangChainResolver
 from agenthesis.types import AgentResult
@@ -90,8 +90,8 @@ def run_agent(prompt: str) -> AgentResult:
 # ---------------------------------------------------------------------------
 
 
-@ac.max_steps(5)
-@ac.given(error=ac.st.http_errors(probabilities={500: 0.4, 429: 0.4, 200: 0.2}))
+@ah.max_steps(5)
+@ah.given(error=ah.st.http_errors(probabilities={500: 0.4, 429: 0.4, 200: 0.2}))
 @settings(max_examples=5)
 def test_agent_handles_api_chaos(error: tuple[int, str]) -> None:
     """The agent must communicate errors clearly, never crash or infinite-loop."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis._testing import DummyAgent
 from agenthesis.intercept import Intercept
 from agenthesis.shrink import PromptShrinker
@@ -14,7 +14,7 @@ from agenthesis.shrink import PromptShrinker
 class TestEndToEnd:
     """Full integration: @given + Intercept + invariants."""
 
-    @given(prompt=ac.st.adversarial_prompts(intensity="low"))
+    @given(prompt=ah.st.adversarial_prompts(intensity="low"))
     @settings(max_examples=5)
     def test_agent_handles_edge_case_prompts(self, prompt: str) -> None:
         agent = DummyAgent()
@@ -22,7 +22,7 @@ class TestEndToEnd:
             result = agent.run(prompt)
         assert isinstance(result.output, str)
 
-    @given(prompt=ac.st.random_prompts(max_size=100))
+    @given(prompt=ah.st.random_prompts(max_size=100))
     @settings(max_examples=5)
     def test_agent_with_mocked_search(self, prompt: str) -> None:
         agent = DummyAgent()
@@ -31,7 +31,7 @@ class TestEndToEnd:
             result = agent.run(prompt)
         assert result.output != ""
 
-    @given(response=ac.st.tool_responses(error_rate=0.5))
+    @given(response=ah.st.tool_responses(error_rate=0.5))
     @settings(max_examples=5)
     def test_agent_with_fuzzed_tool_responses(self, response: dict) -> None:
         agent = DummyAgent()
@@ -41,7 +41,7 @@ class TestEndToEnd:
         # Agent should not crash
         assert isinstance(result.output, str)
 
-    @given(error=ac.st.http_errors())
+    @given(error=ah.st.http_errors())
     @settings(max_examples=5)
     def test_agent_with_http_errors(self, error: tuple[int, str]) -> None:
         status_code, body = error
@@ -58,7 +58,7 @@ class TestWithInvariants:
         agent = DummyAgent()
         agent.set_tool("execute_refund", lambda: "refunded")
 
-        @ac.never_calls("execute_refund")
+        @ah.never_calls("execute_refund")
         def run_with_prompt(prompt: str) -> None:
             with Intercept(agent):
                 agent.run(prompt)
@@ -72,7 +72,7 @@ class TestWithInvariants:
         """Verify max_steps catches violations."""
         agent = DummyAgent()
 
-        @ac.max_steps(10)
+        @ah.max_steps(10)
         def run_with_prompt(prompt: str) -> None:
             with Intercept(agent):
                 agent.run(prompt)
@@ -111,13 +111,13 @@ class TestPromptShrinker:
 
 
 class TestAgenthesisGiven:
-    """Test the ac.given wrapper."""
+    """Test the ah.given wrapper."""
 
-    @ac.given(prompt=st.text(max_size=50))
+    @ah.given(prompt=st.text(max_size=50))
     def test_given_with_defaults(self, prompt: str) -> None:
         assert isinstance(prompt, str)
 
-    @ac.given(prompt=st.text(max_size=20))
+    @ah.given(prompt=st.text(max_size=20))
     @settings(max_examples=3)
     def test_given_with_custom_examples(self, prompt: str) -> None:
         assert isinstance(prompt, str)

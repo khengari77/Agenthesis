@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.properties import never_calls, requires_before
 from agenthesis.types import InterceptError, InvariantViolation
@@ -128,7 +128,7 @@ class TestNeverCallsBlocks:
 
     def test_blocking_inside_hypothesis_examples(self) -> None:
         @settings(max_examples=20, database=None)
-        @ac.never_calls("refund")
+        @ah.never_calls("refund")
         @given(prompt=st.sampled_from(["hi", "refund me"]))
         def run_test(prompt: str) -> None:
             agent = RefundAgent()

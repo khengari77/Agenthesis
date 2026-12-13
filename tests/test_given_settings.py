@@ -1,4 +1,4 @@
-"""ac.given merges settings over the agent defaults (issue #8)."""
+"""ah.given merges settings over the agent defaults (issue #8)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.properties import max_steps
 
 
@@ -20,7 +20,7 @@ def _effective(fn: Any) -> settings:
 
 class TestDefaults:
     def test_plain_given_uses_agent_defaults(self) -> None:
-        @ac.given(x=st.integers())
+        @ah.given(x=st.integers())
         def t(x: int) -> None:
             pass
 
@@ -34,7 +34,7 @@ class TestKeywordOverrides:
     def test_max_examples_keeps_deadline_none(self) -> None:
         runs: list[int] = []
 
-        @ac.given(x=st.integers(), max_examples=3)
+        @ah.given(x=st.integers(), max_examples=3)
         def t(x: int) -> None:
             runs.append(x)
 
@@ -46,7 +46,7 @@ class TestKeywordOverrides:
         assert 1 <= len(runs) <= 3
 
     def test_positional_strategies_with_overrides(self) -> None:
-        @ac.given(st.integers(), deadline=datetime.timedelta(seconds=2))
+        @ah.given(st.integers(), deadline=datetime.timedelta(seconds=2))
         def t(x: int) -> None:
             pass
 
@@ -58,7 +58,7 @@ class TestKeywordOverrides:
     def test_strategy_named_like_a_setting_is_still_a_strategy(self) -> None:
         seen: list[int] = []
 
-        @ac.given(max_examples=st.just(7))
+        @ah.given(max_examples=st.just(7))
         def t(max_examples: int) -> None:
             seen.append(max_examples)
 
@@ -69,14 +69,14 @@ class TestKeywordOverrides:
     def test_invalid_setting_value_is_reported(self) -> None:
         with pytest.raises(InvalidArgument):
 
-            @ac.given(x=st.integers(), max_examples=0)
+            @ah.given(x=st.integers(), max_examples=0)
             def t(x: int) -> None:
                 pass
 
 
 class TestUserSettingsDecorator:
     def test_settings_below_given_is_merged(self) -> None:
-        @ac.given(x=st.integers())
+        @ah.given(x=st.integers())
         @settings(max_examples=4)
         def t(x: int) -> None:
             pass
@@ -87,7 +87,7 @@ class TestUserSettingsDecorator:
         assert HealthCheck.too_slow in s.suppress_health_check
 
     def test_user_deadline_below_given_wins(self) -> None:
-        @ac.given(x=st.integers())
+        @ah.given(x=st.integers())
         @settings(deadline=500)
         def t(x: int) -> None:
             pass
@@ -97,7 +97,7 @@ class TestUserSettingsDecorator:
         assert s.max_examples == 10
 
     def test_user_suppressed_health_checks_are_added_to(self) -> None:
-        @ac.given(x=st.integers())
+        @ah.given(x=st.integers())
         @settings(suppress_health_check=[HealthCheck.filter_too_much])
         def t(x: int) -> None:
             pass
@@ -106,7 +106,7 @@ class TestUserSettingsDecorator:
         assert {HealthCheck.filter_too_much, HealthCheck.too_slow} <= suppressed
 
     def test_keyword_overrides_beat_settings_decorator(self) -> None:
-        @ac.given(x=st.integers(), max_examples=2)
+        @ah.given(x=st.integers(), max_examples=2)
         @settings(max_examples=4)
         def t(x: int) -> None:
             pass
@@ -117,7 +117,7 @@ class TestUserSettingsDecorator:
         with pytest.raises(InvalidArgument, match="already been decorated"):
 
             @settings(max_examples=4)
-            @ac.given(x=st.integers())
+            @ah.given(x=st.integers())
             def t(x: int) -> None:
                 pass
 
@@ -129,7 +129,7 @@ class TestProfiles:
         settings.load_profile("agenthesis-test-derandomize")
         try:
 
-            @ac.given(x=st.integers())
+            @ah.given(x=st.integers())
             def t(x: int) -> None:
                 pass
 
@@ -150,9 +150,9 @@ class TestWithInvariants:
             return prompt
 
         if invariant_on_top:
-            t = max_steps(5)(ac.given(prompt=st.text(), max_examples=3)(body))
+            t = max_steps(5)(ah.given(prompt=st.text(), max_examples=3)(body))
         else:
-            t = ac.given(prompt=st.text(), max_examples=3)(max_steps(5)(body))
+            t = ah.given(prompt=st.text(), max_examples=3)(max_steps(5)(body))
 
         assert _effective(t).max_examples == 3
         assert _effective(t).deadline is None

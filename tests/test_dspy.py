@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.integrations.dspy import InvariantMetric, prediction_output
 from agenthesis.types import AgenthesisError
 
@@ -38,9 +38,9 @@ class Example:
 EXAMPLE = Example(question="What is the capital of Libya?")
 
 
-def _schema_invariant() -> ac.properties.Invariant:
+def _schema_invariant() -> ah.properties.Invariant:
     pytest.importorskip("jsonschema")
-    return ac.output_matches_schema(SCHEMA)
+    return ah.output_matches_schema(SCHEMA)
 
 
 class TestScoresThePrediction:
@@ -86,7 +86,7 @@ class TestErrorsAreNotScores:
 
     def test_trace_invariant_without_intercept_is_raised(self) -> None:
         with pytest.raises(AgenthesisError, match="no Intercept"):
-            InvariantMetric(ac.max_steps(3))(EXAMPLE, "anything")
+            InvariantMetric(ah.max_steps(3))(EXAMPLE, "anything")
 
     def test_needs_a_check(self) -> None:
         with pytest.raises(ValueError, match="at least one"):

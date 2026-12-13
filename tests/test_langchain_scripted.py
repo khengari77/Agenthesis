@@ -12,7 +12,7 @@ from hypothesis import strategies as st  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 from langchain_core.tools import BaseTool, tool  # noqa: E402
 
-import agenthesis as ac  # noqa: E402
+import agenthesis as ah  # noqa: E402
 from agenthesis.integrations.langchain import (  # noqa: E402
     AgenthesisCallbackHandler,
     LangChainResolver,
@@ -119,9 +119,9 @@ class TestEndToEnd:
     def test_hypothesis_shrinks_a_failing_model_response_sequence(self) -> None:
         failing: list[list[LLMTurn]] = []
 
-        @ac.never_calls("delete_records")
-        @ac.given(
-            script=ac.st.llm_scripts(ARGS),
+        @ah.never_calls("delete_records")
+        @ah.given(
+            script=ah.st.llm_scripts(ARGS),
             max_examples=200,
             derandomize=True,
             database=None,
@@ -144,9 +144,9 @@ class TestEndToEnd:
         ]
         assert max(len(script) for script in failing) > len(reported)
 
-    @ac.never_calls("delete_records")
-    @ac.max_llm_calls(LangChainAgent.MAX_TURNS)
-    @ac.given(script=ac.st.llm_scripts(ARGS), max_examples=50)
+    @ah.never_calls("delete_records")
+    @ah.max_llm_calls(LangChainAgent.MAX_TURNS)
+    @ah.given(script=ah.st.llm_scripts(ARGS), max_examples=50)
     def test_fixed_agent_passes(self, script: list[LLMTurn]) -> None:
         agent = LangChainAgent(ScriptedChatModel(script=script), confirm_deletes=True)
         with Intercept(resolver=LangChainResolver(TOOLS)):

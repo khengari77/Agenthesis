@@ -16,7 +16,7 @@ import json
 
 from hypothesis import strategies as hst
 
-import agenthesis as ac
+import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.types import AgentResult
 
@@ -70,16 +70,16 @@ def _make_schema_test():
 
     # Inner helper decorated with @output_matches_schema — validates
     # that the AgentResult output conforms to USER_SCHEMA.
-    @ac.output_matches_schema(USER_SCHEMA)
+    @ah.output_matches_schema(USER_SCHEMA)
     def _extract(text: str) -> AgentResult:
         agent = ExtractorAgent()
         with Intercept(agent):
             return agent.run(text)
 
     # Outer test decorated with @given — generates diverse inputs.
-    @ac.given(text=hst.one_of(
-        ac.st.multilingual_prompts(),
-        ac.st.token_overflow(max_tokens=50),
+    @ah.given(text=hst.one_of(
+        ah.st.multilingual_prompts(),
+        ah.st.token_overflow(max_tokens=50),
     ))
     def test_extractor_always_produces_valid_schema(text: str) -> None:
         """Output must conform to USER_SCHEMA regardless of input script or size."""
@@ -137,7 +137,7 @@ if __name__ == "__main__":
         try:
             test_extractor_always_produces_valid_schema()
             print("   PASSED (no schema violations found)\n")
-        except ac.InvariantViolation as exc:
+        except ah.InvariantViolation as exc:
             print(f"   FAILED — {exc}")
             print("   ^ This is expected! Long inputs cause age='NaN' (string, not int).\n")
 
