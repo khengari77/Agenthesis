@@ -27,6 +27,10 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
+# Set to the runner itself. functools.wraps copies attributes onto other
+# wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
+# from a user decorator that merely copied a runner's attributes.
+_RUNNER_ATTR = "__agenthesis_runner__"
 
 _MARKDOWN_JSON_RE = re.compile(
     r"^\s*```[a-zA-Z]*\s*\n(.*?)\n\s*```\s*$",
@@ -53,15 +57,22 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
         return result
 
     setattr(runner, _INVARIANTS_ATTR, invariants)
+    setattr(runner, _RUNNER_ATTR, runner)
     return runner
 
 
 def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
-    """Attach an invariant to fn, reusing fn's runner if it already has one."""
-    existing = getattr(fn, _INVARIANTS_ATTR, None)
-    if isinstance(existing, list):
-        existing.append(invariant)
-        return fn
+    """Return a new runner that checks ``invariant`` as well.
+
+    ``fn`` itself is never changed. When ``fn`` is already an invariant
+    runner, the new runner wraps the same function with a copy of its
+    invariants plus ``invariant``, so stacked decorators share one session.
+    Anything else, including a user decorator that copied a runner's
+    attributes with ``functools.wraps``, is wrapped in a runner of its own.
+    """
+    if getattr(fn, _RUNNER_ATTR, None) is fn:
+        inner: Callable[P, R] = fn.__wrapped__  # type: ignore[attr-defined]
+        return _make_runner(inner, [*getattr(fn, _INVARIANTS_ATTR), invariant])
     return _make_runner(fn, [invariant])
 
 
@@ -210,21 +221,28 @@ class _MaxTokenCost(Invariant):
                 )
 
 
+def _require_jsonschema() -> Any:
+    try:
+        import jsonschema
+    except ImportError as e:
+        msg = (
+            "jsonschema is required for output_matches_schema. "
+            "Install with: pip install agenthesis[json]"
+        )
+        raise ImportError(msg) from e
+    return jsonschema
+
+
 class _OutputMatchesSchema(Invariant):
     name = "output_matches_schema"
 
     def __init__(self, schema: dict[str, Any]) -> None:
+        # Fail when the decorator is applied, before any agent (and LLM call) runs.
+        _require_jsonschema()
         self.schema = schema
 
     def check(self, session: InvariantSession, result: Any) -> None:
-        try:
-            import jsonschema
-        except ImportError as e:
-            msg = (
-                "jsonschema is required for output_matches_schema. "
-                "Install with: pip install agenthesis[json]"
-            )
-            raise ImportError(msg) from e
+        jsonschema = _require_jsonschema()
 
         output = _output_of(result)
         try:
