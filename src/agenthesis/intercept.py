@@ -8,7 +8,7 @@ import time
 import warnings
 from typing import TYPE_CHECKING, Any
 
-from agenthesis._context import register_intercept, unregister_intercept
+from agenthesis._context import active_invariants, register_intercept, unregister_intercept
 from agenthesis.types import (
     AgenthesisWarning,
     AgentTrace,
@@ -21,6 +21,12 @@ from agenthesis.types import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from agenthesis.properties import Invariant
+
+    # What an invariant session changes when it takes over an open Intercept:
+    # max_steps, max_tokens, max_llm_calls and the call policies.
+    AdoptedState = tuple[int | None, int | None, int | None, tuple[Invariant, ...]]
 
 
 class ToolStub:
@@ -193,16 +199,31 @@ class Intercept:
         self._max_tokens: int | None = None
         self._max_llm_calls: int | None = None
         self._installed: bool = False
+        self._policies: tuple[Invariant, ...] = ()
         # Set once an invariant session has taken this Intercept over since it
         # was entered, so only the first takeover looks at setup calls.
         self._taken_over: bool = False
 
     def on(self, tool_name: str) -> ToolStub:
-        """Configure stub behavior for a named tool."""
-        original = self._originals.get(tool_name)
-        stub = ToolStub(original)
+        """Configure stub behavior for a named tool.
+
+        Inside the ``with`` block the name must be one of the resolved tools.
+        Stubs configured before entering are checked and bound on enter.
+        """
+        if self._installed and tool_name not in self._originals:
+            msg = (
+                f"Cannot stub unknown tool '{tool_name}'. "
+                f"Resolved tools: {sorted(self._originals)}"
+            )
+            raise InterceptError(msg)
+        stub = ToolStub(self._originals.get(tool_name))
         self._stubs[tool_name] = stub
         return stub
+
+    @property
+    def tool_names(self) -> tuple[str, ...]:
+        """Names of the tools this Intercept resolved and wrapped."""
+        return tuple(self._originals)
 
     def set_step_limit(self, n: int) -> None:
         """Set a runtime step limit that aborts execution immediately."""
@@ -279,6 +300,28 @@ class Intercept:
         """Create a recording wrapper for a tool (sync or async)."""
         intercept = self
 
+        def _enforce_policies(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+            """Deny the call before the tool runs if an invariant forbids it."""
+            for policy in intercept._policies:
+                reason = policy.before_call(intercept, name)
+                if reason is None:
+                    continue
+                intercept._calls.append(
+                    ToolCall(
+                        name=name,
+                        arguments={"args": args, "kwargs": kwargs},
+                        result=None,
+                        timestamp=time.monotonic(),
+                        was_intercepted=False,
+                        was_denied=True,
+                    )
+                )
+                raise InvariantViolation(
+                    invariant=policy.name,
+                    message=reason,
+                    trace=intercept._build_trace(),
+                )
+
         def _record_call(
             args: tuple[Any, ...],
             kwargs: dict[str, Any],
@@ -316,6 +359,7 @@ class Intercept:
         if inspect.iscoroutinefunction(original):
 
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                _enforce_policies(args, kwargs)
                 stub = intercept._stubs.get(name)
                 was_intercepted = stub is not None and stub._mode != "passthrough"
 
@@ -332,6 +376,7 @@ class Intercept:
             return async_wrapper
 
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            _enforce_policies(args, kwargs)
             stub = intercept._stubs.get(name)
             was_intercepted = stub is not None and stub._mode != "passthrough"
 
@@ -360,6 +405,10 @@ class Intercept:
 
         # Resolve and wrap tools
         tools = self._resolve_tools()
+        self._validate_names(tools)
+        for stub_name, stub in self._stubs.items():
+            stub._original = tools[stub_name]
+        self._policies = active_invariants()
         self._originals = {}
         self._installed = True
         try:
@@ -384,18 +433,56 @@ class Intercept:
 
         return self
 
-    def _adopt(self, limits: dict[str, int]) -> tuple[int | None, int | None, int | None]:
+    def _validate_names(
+        self,
+        tools: dict[str, Callable[..., Any]],
+        invariants: tuple[Invariant, ...] | None = None,
+    ) -> None:
+        """Fail before installing anything if a name can't be intercepted.
+
+        - Stubs configured before ``__enter__`` must name resolved tools.
+        - A tool an active invariant names that exists on the agent but was not
+          resolved would run unseen, so it is rejected here, before it can run.
+          (Names that exist nowhere are reported when the test finishes, since
+          another Intercept in the same test may resolve them.)
+        """
+        resolved = sorted(tools)
+        unknown_stubs = sorted(set(self._stubs) - set(tools))
+        if unknown_stubs:
+            msg = f"Cannot stub unknown tool(s) {unknown_stubs}. Resolved tools: {resolved}"
+            raise InterceptError(msg)
+
+        if self._agent is None or self._explicit_tools is not None:
+            return
+        for invariant in active_invariants() if invariants is None else invariants:
+            for tool_name in invariant.tool_names():
+                if tool_name in tools:
+                    continue
+                if callable(getattr(self._agent, tool_name, None)):
+                    msg = (
+                        f"@{invariant.name} names '{tool_name}', which exists on "
+                        f"{type(self._agent).__name__} but is not visible to the Intercept, "
+                        f"so it would run unchecked. Resolved tools: {resolved}. Rename it "
+                        f"tool_{tool_name}, expose it via ToolKit, or pass tools=... "
+                        "to Intercept."
+                    )
+                    raise InterceptError(msg)
+
+    def _adopt(self, invariants: tuple[Invariant, ...], limits: dict[str, int]) -> AdoptedState:
         """Let an invariant session take over this already-open Intercept.
 
         Used for an Intercept that a function-scoped fixture opened before the
         test ran: the trace restarts so the session sees only its own calls,
-        and the session's runtime limits apply. Returns the previous limits
-        for :meth:`_release`.
+        and the session's runtime limits and call policies apply, as if the
+        Intercept had been opened inside the session. Returns the previous
+        limits and policies for :meth:`_release`.
         """
+        self._validate_names(dict(self._originals), invariants)
         if not self._taken_over:
             self._taken_over = True
             self._warn_about_setup_calls()
-        saved = (self._max_steps, self._max_tokens, self._max_llm_calls)
+        saved = (self._max_steps, self._max_tokens, self._max_llm_calls, self._policies)
+        self._policies = invariants
         self._start_time = time.monotonic()
         self._calls.clear()
         self._step_counter = 0
@@ -435,9 +522,9 @@ class Intercept:
             stacklevel=2,
         )
 
-    def _release(self, saved: tuple[int | None, int | None, int | None]) -> None:
-        """Give an adopted Intercept back: put its previous limits back."""
-        self._max_steps, self._max_tokens, self._max_llm_calls = saved
+    def _release(self, saved: AdoptedState) -> None:
+        """Give an adopted Intercept back: put its previous limits and policies back."""
+        self._max_steps, self._max_tokens, self._max_llm_calls, self._policies = saved
 
     def _restore_tools(self) -> None:
         """Put the original tools back. Safe to call more than once."""

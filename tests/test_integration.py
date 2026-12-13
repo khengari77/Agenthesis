@@ -56,6 +56,7 @@ class TestWithInvariants:
     def test_never_calls_with_fuzzing(self) -> None:
         """Verify never_calls catches violations across fuzzed inputs."""
         agent = DummyAgent()
+        agent.set_tool("execute_refund", lambda: "refunded")
 
         @ac.never_calls("execute_refund")
         def run_with_prompt(prompt: str) -> None:

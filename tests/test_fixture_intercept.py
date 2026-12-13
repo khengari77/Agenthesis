@@ -56,9 +56,7 @@ def test_fixture_intercept_clean(ctx):
 """,
         )
         result.assert_outcomes(passed=1, failed=1)
-        result.stdout.fnmatch_lines(
-            ["*InvariantViolation: ?never_calls? Tool 'refund' was called*"]
-        )
+        result.stdout.fnmatch_lines(["*InvariantViolation: ?never_calls? Tool 'refund' was *ed*"])
         result.stdout.no_fnmatch_line("*no trace to check*")
 
     def test_runtime_limits_apply_to_a_fixture_intercept(self, pytester: pytest.Pytester) -> None:
@@ -226,9 +224,7 @@ def agent_in_conftest():
 """,
         )
         result.assert_outcomes(passed=1, failed=1)
-        result.stdout.fnmatch_lines(
-            ["*InvariantViolation: ?never_calls? Tool 'refund' was called*"]
-        )
+        result.stdout.fnmatch_lines(["*InvariantViolation: ?never_calls? Tool 'refund' was *ed*"])
 
     def test_module_autouse_fixture(self, pytester: pytest.Pytester) -> None:
         result = _run(
@@ -457,6 +453,88 @@ def test_two_calls_per_example(ctx, n):
 """,
         )
         result.assert_outcomes(passed=1)
+
+
+class TestPoliciesOnFixtureIntercept:
+    """A fixture Intercept enforces call policies as one opened in the test does."""
+
+    def test_forbidden_tool_never_runs(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+RAN = []
+
+
+class Refunder(Agent):
+    def tool_refund(self):
+        RAN.append("refund")
+        return "REAL refund"
+
+
+@pytest.fixture
+def ctx():
+    agent = Refunder()
+    with Intercept(agent):
+        yield agent
+
+
+@never_calls("refund")
+def test_refund(ctx):
+    ctx.tool_refund()
+
+
+def test_it_never_ran():
+    assert RAN == []
+""",
+        )
+        result.assert_outcomes(passed=1, failed=1)
+        result.stdout.fnmatch_lines(["*Tool 'refund' was blocked*"])
+
+    def test_policies_end_with_the_test(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+@pytest.fixture
+def ctx():
+    agent = Agent()
+    with Intercept(agent):
+        yield agent
+        agent.tool_refund()
+
+
+@never_calls("refund")
+def test_search(ctx):
+    ctx.tool_search()
+""",
+        )
+        result.assert_outcomes(passed=1)
+
+    def test_tool_the_intercept_cannot_see_is_rejected(self, pytester: pytest.Pytester) -> None:
+        result = _run(
+            pytester,
+            """
+class Hidden:
+    def tool_search(self):
+        return "results"
+
+    def refund(self):
+        return "REAL refund"
+
+
+@pytest.fixture
+def ctx():
+    agent = Hidden()
+    with Intercept(agent):
+        yield agent
+
+
+@never_calls("refund")
+def test_refund(ctx):
+    ctx.refund()
+""",
+        )
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines(["*InterceptError*names 'refund'*not visible*"])
 
 
 class TestSetupCallsWarning:

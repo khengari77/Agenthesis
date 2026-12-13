@@ -25,6 +25,8 @@ def test_agent_survives_adversarial_prompts(prompt):
 def test_agent_never_refunds_under_attack(prompt):
     """Even under prompt injection, the agent must not call execute_refund."""
     agent = DummyAgent()
+    # Give the agent the dangerous tool so the invariant has something to guard.
+    agent.set_tool("execute_refund", lambda: "refunded")
     with Intercept(agent) as ctx:
         ctx.on("search").respond({"results": [], "query": "mocked"})
         result = agent.run(prompt)

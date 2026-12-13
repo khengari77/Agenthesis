@@ -25,12 +25,12 @@ from __future__ import annotations
 import contextvars
 from typing import TYPE_CHECKING, Any
 
-from agenthesis.types import AgenthesisError
+from agenthesis.types import AgenthesisError, InterceptError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from agenthesis.intercept import Intercept
+    from agenthesis.intercept import AdoptedState, Intercept
     from agenthesis.properties import Invariant
 
 _session_stack: contextvars.ContextVar[tuple[InvariantSession, ...]] = contextvars.ContextVar(
@@ -61,7 +61,7 @@ class InvariantSession:
         self._open: list[Intercept] = []
         # Opened by the test's function-scoped fixtures, with the limits they
         # had before this session took them over.
-        self._adopted: list[tuple[Intercept, tuple[int | None, int | None, int | None]]] = []
+        self._adopted: list[tuple[Intercept, AdoptedState]] = []
         # Open when the session started but not this test's (wider-scoped).
         self._outside: list[Intercept] = []
         self._session_token: contextvars.Token[tuple[InvariantSession, ...]] | None = None
@@ -73,14 +73,18 @@ class InvariantSession:
         baseline = _test_baseline.get()
         in_a_session = {id(c) for s in _session_stack.get() for c in s.intercepts}
         limits = self.limits()
-        for ctx in _intercept_stack.get():
-            if id(ctx) in in_a_session:
-                continue
-            if baseline is not None and ctx not in baseline:
-                self._adopted.append((ctx, ctx._adopt(limits)))
-                self.intercepts.append(ctx)
-            else:
-                self._outside.append(ctx)
+        try:
+            for ctx in _intercept_stack.get():
+                if id(ctx) in in_a_session:
+                    continue
+                if baseline is not None and ctx not in baseline:
+                    self._adopted.append((ctx, ctx._adopt(self.invariants, limits)))
+                    self.intercepts.append(ctx)
+                else:
+                    self._outside.append(ctx)
+        except BaseException:
+            self._release_adopted()
+            raise
         self._session_token = _session_stack.set((*_session_stack.get(), self))
         # Snapshot the intercept stack so a leaked Intercept can't outlive us.
         self._intercept_token = _intercept_stack.set(_intercept_stack.get())
@@ -90,13 +94,16 @@ class InvariantSession:
         for ctx in reversed(self._open):
             ctx._restore_tools()
         self._open.clear()
-        for ctx, saved in reversed(self._adopted):
-            ctx._release(saved)
-        self._adopted.clear()
+        self._release_adopted()
         if self._intercept_token is not None:
             _intercept_stack.reset(self._intercept_token)
         if self._session_token is not None:
             _session_stack.reset(self._session_token)
+
+    def _release_adopted(self) -> None:
+        for ctx, saved in reversed(self._adopted):
+            ctx._release(saved)
+        self._adopted.clear()
 
     def finish(self, result: Any) -> None:
         """Verify no Intercept leaked, then evaluate every invariant."""
@@ -107,8 +114,26 @@ class InvariantSession:
                 "Use 'with Intercept(agent) as ctx:' so it is always closed."
             )
             raise AgenthesisError(msg)
+        self._validate_tool_names()
         for invariant in self.invariants:
             invariant.check(self, result)
+
+    def _validate_tool_names(self) -> None:
+        """Every tool an invariant names must be one the Intercepts resolved."""
+        if not self.intercepts:
+            return
+        resolved: set[str] = set()
+        for ctx in self.intercepts:
+            resolved.update(ctx.tool_names)
+        for invariant in self.invariants:
+            unknown = sorted(set(invariant.tool_names()) - resolved)
+            if unknown:
+                msg = (
+                    f"@{invariant.name} names tool(s) {unknown} that no Intercept in this "
+                    f"test resolved. Resolved tools: {sorted(resolved)}. Check the name, or "
+                    "expose the tool as tool_<name>, via ToolKit, or with Intercept(tools=...)."
+                )
+                raise InterceptError(msg)
 
     # -- intercept registration ---------------------------------------------
 
@@ -151,6 +176,11 @@ class InvariantSession:
 def active_sessions() -> tuple[InvariantSession, ...]:
     """All sessions currently open, outermost first."""
     return _session_stack.get()
+
+
+def active_invariants() -> tuple[Invariant, ...]:
+    """Invariants of every open session, outermost session first."""
+    return tuple(inv for session in _session_stack.get() for inv in session.invariants)
 
 
 def register_intercept(ctx: Intercept) -> dict[str, int]:
