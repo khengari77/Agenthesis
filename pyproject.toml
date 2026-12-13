@@ -25,6 +25,9 @@ dev = [
     "pytest>=8.3.0",
     "ruff>=0.14.0",
     "pytest-timeout>=2.4.0",
+    "mypy>=1.13.0",
+    "types-jsonschema>=4.20.0",
+    "pre-commit>=4.0.0",
 ]
 
 [build-system]
@@ -40,6 +43,69 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "A", "SIM", "TCH"]
+
+# Baseline: lint findings that already existed when CI was tightened.
+# New code must pass every rule. When you clean one of these files, delete
+# its entry here in the same PR.
+[tool.ruff.lint.per-file-ignores]
+"examples/flaky_api_agent.py" = ["I001", "B007"]
+"examples/langchain/api_chaos_recovery_test.py" = ["I001"]
+"examples/langchain/rag_hallucination_test.py" = ["I001"]
+"examples/langchain/sql_injection_defense_test.py" = ["I001"]
+"examples/vulnerable_support_bot.py" = ["I001"]
+"src/agenthesis/_context.py" = ["TC003", "SIM108"]
+"src/agenthesis/_given.py" = ["I001"]
+"src/agenthesis/properties.py" = ["E501"]
+"tests/test_intercept.py" = ["SIM117"]
+
+[tool.ruff.format]
+# Baseline: files not yet in `ruff format` style. Every other file is
+# checked. Format one with `uv run ruff format <file>` and remove it from
+# this list in its own PR, so the reformat doesn't collide with other work.
+exclude = [
+    "README.md",
+    "examples/flaky_api_agent.py",
+    "examples/langchain/api_chaos_recovery_test.py",
+    "examples/langchain/rag_hallucination_test.py",
+    "examples/langchain/sql_injection_defense_test.py",
+    "examples/strict_json_extractor.py",
+    "examples/vulnerable_support_bot.py",
+    "src/agenthesis/integrations/langchain/strategies.py",
+    "src/agenthesis/intercept.py",
+    "src/agenthesis/properties.py",
+    "src/agenthesis/report.py",
+    "src/agenthesis/shrink.py",
+    "src/agenthesis/strategies/tools.py",
+    "src/agenthesis/types.py",
+    "tests/test_intercept.py",
+    "tests/test_langchain.py",
+    "tests/test_properties.py",
+    "tests/test_resolver.py",
+    "tests/test_types.py",
+]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/agenthesis"]
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_configs = true
+no_implicit_optional = true
+strict_equality = true
+
+# Baseline: type errors that already existed when CI was tightened.
+# Remove a module's entry once its errors are fixed.
+[[tool.mypy.overrides]]
+module = "agenthesis._context"
+disable_error_code = ["assignment"]
+
+[[tool.mypy.overrides]]
+module = "agenthesis.strategies.tools"
+disable_error_code = ["attr-defined"]
+
+[[tool.mypy.overrides]]
+module = "agenthesis.strategies.prompts"
+disable_error_code = ["arg-type"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
