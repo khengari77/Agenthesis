@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 from typing import TYPE_CHECKING, Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -12,32 +14,34 @@ from rich.text import Text
 if TYPE_CHECKING:
     from agenthesis.types import InvariantViolation
 
-console = Console(stderr=True, force_terminal=True)
+# Rich detects whether stderr is a terminal; colour is never forced.
+console = Console(stderr=True)
 
 
-def report_failure(
+def _failure_renderables(
     test_name: str,
     violation: InvariantViolation,
-    shrunk_input: Any | None = None,
-) -> None:
-    """Display a rich panel with failure details."""
+    shrunk_input: Any | None,
+    failing_example: str | None,
+) -> list[Any]:
     trace = violation.trace
-
-    # Header
     title = Text(f" INVARIANT VIOLATION: {violation.invariant} ", style="bold white on red")
 
-    # Build content
     lines: list[str] = [
-        f"[bold]Test:[/bold] {test_name}",
-        f"[bold]Violation:[/bold] {violation}",
+        f"[bold]Test:[/bold] {escape(test_name)}",
+        f"[bold]Violation:[/bold] {escape(str(violation))}",
     ]
 
-    if shrunk_input is not None:
+    if failing_example is not None:
+        lines.append("[bold]Failing example:[/bold]")
+        lines.append(escape(failing_example))
+    elif shrunk_input is not None:
         input_str = repr(shrunk_input)
         if len(input_str) > 200:
             input_str = input_str[:200] + "..."
-        lines.append(f"[bold]Minimal failing input:[/bold] {input_str}")
+        lines.append(f"[bold]Minimal failing input:[/bold] {escape(input_str)}")
 
+    table: Table | None = None
     if trace is not None:
         lines.append("")
         lines.append(f"[bold]Steps:[/bold] {trace.steps}")
@@ -62,29 +66,52 @@ def report_failure(
                 result_str = repr(tc.result)
                 if len(result_str) > 60:
                     result_str = result_str[:57] + "..."
-                table.add_row(
-                    str(i),
-                    tc.name,
-                    args_str,
-                    "yes" if tc.was_intercepted else "no",
-                    result_str,
-                )
+                status = "denied" if tc.was_denied else ("yes" if tc.was_intercepted else "no")
+                table.add_row(str(i), tc.name, args_str, status, result_str)
 
-            content = "\n".join(lines)
-            panel = Panel(content, title=title, border_style="red")
-            console.print(panel)
-            console.print(table)
-            return
+    renderables: list[Any] = [Panel("\n".join(lines), title=title, border_style="red")]
+    if table is not None:
+        renderables.append(table)
+    return renderables
 
-    content = "\n".join(lines)
-    panel = Panel(content, title=title, border_style="red")
-    console.print(panel)
+
+def render_failure(
+    test_name: str,
+    violation: InvariantViolation,
+    *,
+    failing_example: str | None = None,
+    markup: bool = False,
+    width: int = 100,
+) -> str:
+    """Render the failure panel to a string (with ANSI colour only if ``markup``)."""
+    buffer = io.StringIO()
+    out = Console(
+        file=buffer,
+        force_terminal=markup,
+        color_system="standard" if markup else None,
+        width=width,
+    )
+    for renderable in _failure_renderables(test_name, violation, None, failing_example):
+        out.print(renderable)
+    return buffer.getvalue()
+
+
+def report_failure(
+    test_name: str,
+    violation: InvariantViolation,
+    shrunk_input: Any | None = None,
+    *,
+    failing_example: str | None = None,
+) -> None:
+    """Display a rich panel with failure details on stderr."""
+    for renderable in _failure_renderables(test_name, violation, shrunk_input, failing_example):
+        console.print(renderable)
 
 
 def report_success(test_name: str, examples_run: int) -> None:
     """Display a brief success summary."""
     console.print(
-        f"[bold green] PASSED [/bold green] {test_name} "
+        f"[bold green] PASSED [/bold green] {escape(test_name)} "
         f"[dim]({examples_run} examples)[/dim]"
     )
 

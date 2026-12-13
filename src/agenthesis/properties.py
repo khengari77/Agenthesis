@@ -32,6 +32,8 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 _INVARIANTS_ATTR = "__agenthesis_invariants__"
+# A one-item list on each runner counting how many times it ran (examples).
+_RUNS_ATTR = "__agenthesis_runs__"
 # Set to the runner itself. functools.wraps copies attributes onto other
 # wrappers, so "getattr(fn, _RUNNER_ATTR) is fn" tells a real runner apart
 # from a user decorator that merely copied a runner's attributes.
@@ -54,8 +56,11 @@ def _strip_markdown_fences(text: str) -> str:
 
 
 def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Callable[P, R]:
+    runs = [0]
+
     @functools.wraps(fn)
     def runner(*args: P.args, **kwargs: P.kwargs) -> R:
+        runs[0] += 1
         with InvariantSession(invariants) as session:
             try:
                 result = fn(*args, **kwargs)
@@ -66,6 +71,7 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
         return result
 
     setattr(runner, _INVARIANTS_ATTR, invariants)
+    setattr(runner, _RUNS_ATTR, runs)
     setattr(runner, _RUNNER_ATTR, runner)
     return runner
 

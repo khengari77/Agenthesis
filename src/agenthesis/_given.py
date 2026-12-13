@@ -71,6 +71,7 @@ def given(*args: Any, **kwargs: Any) -> Callable[..., Any]:
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         wrapped: Any = _hypothesis_given(*args, **kwargs)(fn)
+        wrapped.__agenthesis_given__ = True  # lets the pytest plugin spot Agenthesis tests
         if getattr(wrapped, "_hypothesis_internal_settings_applied", False):
             # The test has its own @settings (below @ac.given): merge over it.
             user = wrapped._hypothesis_internal_use_settings

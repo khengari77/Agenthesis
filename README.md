@@ -152,7 +152,9 @@ Hypothesis settings passed as keyword arguments (`max_examples`, `deadline`, ...
 
 ## Pytest Integration
 
-Agenthesis registers as a pytest plugin automatically. When an `InvariantViolation` is raised, a Rich-formatted failure report is displayed with trace details (steps, LLM calls, tokens, tool call table).
+Agenthesis registers as a pytest plugin automatically. When a test fails with an `InvariantViolation`, the failure report gets an "Agenthesis" section with the violation, the minimal failing example Hypothesis found (every argument, not just the prompt) and the trace (steps, LLM calls, tokens, tool-call table). Colour follows pytest's own terminal settings.
+
+The plugin prints nothing for passing tests unless you ask: `pytest --agenthesis-report` lists the passing Agenthesis tests at the end of the run, with how many examples ran and which invariants were checked. Plain pytest tests in the same project are never listed.
 
 ## Running Tests
 
