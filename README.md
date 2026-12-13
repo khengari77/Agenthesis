@@ -55,6 +55,8 @@ Intercept discovers tools automatically via:
 
 Decorators that assert behavioral properties. They enforce limits at runtime (aborting immediately when exceeded) and also validate post-mortem.
 
+A runtime breach raises `AgentAbort` inside the agent. It derives from `BaseException`, so an agent loop that catches `except Exception` to feed tool errors back to the model can't swallow it; `Intercept` turns it back into an `InvariantViolation` for pytest and Hypothesis. After the first breach every later tool call is refused without running, and the test fails with that first violation even if the agent catches `BaseException`.
+
 Invariants are checked inside every Hypothesis example, so a violation is reported as a normal failing example that Hypothesis shrinks. They can go above or below `@ac.given`; the order makes no difference. Each example only sees the `Intercept` contexts it opened itself, and a trace invariant in a test that opens no `Intercept` raises an error instead of passing.
 
 | Decorator | Description |

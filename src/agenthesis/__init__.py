@@ -17,6 +17,7 @@ from agenthesis.properties import (
 )
 from agenthesis.shrink import PromptShrinker, SequenceShrinker
 from agenthesis.types import (
+    AgentAbort,
     AgenthesisError,
     AgentProtocol,
     AgentResult,
@@ -29,6 +30,7 @@ from agenthesis.types import (
 )
 
 __all__ = [
+    "AgentAbort",
     "AgenthesisError",
     "AgentProtocol",
     "DefaultResolver",

@@ -20,7 +20,7 @@ import re
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from agenthesis._context import InvariantSession
-from agenthesis.types import AgenthesisError, InvariantViolation
+from agenthesis.types import AgentAbort, AgenthesisError, InvariantViolation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -53,7 +53,11 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
     @functools.wraps(fn)
     def runner(*args: P.args, **kwargs: P.kwargs) -> R:
         with InvariantSession(invariants) as session:
-            result = fn(*args, **kwargs)
+            try:
+                result = fn(*args, **kwargs)
+            except AgentAbort as abort:
+                # Surface the breach as an ordinary failure for pytest/Hypothesis.
+                raise abort.violation.with_traceback(abort.__traceback__) from None
             session.finish(result)
         return result
 
