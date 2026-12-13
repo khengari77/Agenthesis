@@ -7,12 +7,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-from agenthesis._context import (
-    pop_context,
-    push_context,
-    read_pending_limits,
-    record_test_intercept,
-)
+from agenthesis._context import register_intercept, unregister_intercept
 from agenthesis.types import (
     AgentTrace,
     InterceptError,
@@ -195,6 +190,7 @@ class Intercept:
         self._max_steps: int | None = None
         self._max_tokens: int | None = None
         self._max_llm_calls: int | None = None
+        self._installed: bool = False
 
     def on(self, tool_name: str) -> ToolStub:
         """Configure stub behavior for a named tool."""
@@ -358,31 +354,39 @@ class Intercept:
 
         # Resolve and wrap tools
         tools = self._resolve_tools()
-        for name, fn in tools.items():
-            self._originals[name] = fn
-            wrapped = self._make_wrapper(name, fn)
-            self._resolver.install(self._agent, self._explicit_tools, name, wrapped)
+        self._originals = {}
+        self._installed = True
+        try:
+            for name, fn in tools.items():
+                wrapped = self._make_wrapper(name, fn)
+                self._resolver.install(self._agent, self._explicit_tools, name, wrapped)
+                self._originals[name] = fn
+        except BaseException:
+            # Undo only the tools that were actually installed.
+            self._restore_tools()
+            raise
 
-        push_context(self)
-
-        # Ingest any limits set by invariant decorators before this context opened.
-        # Read (not consume) so that multiple Intercepts in the same test all get the limits.
-        limits = read_pending_limits()
-        if limits:
-            if "max_steps" in limits:
-                self._max_steps = limits["max_steps"]
-            if "max_tokens" in limits:
-                self._max_tokens = limits["max_tokens"]
-            if "max_llm_calls" in limits:
-                self._max_llm_calls = limits["max_llm_calls"]
+        # Register with the invariant sessions of the running test (if any) and
+        # ingest the runtime limits their invariants request.
+        limits = register_intercept(self)
+        if "max_steps" in limits:
+            self._max_steps = limits["max_steps"]
+        if "max_tokens" in limits:
+            self._max_tokens = limits["max_tokens"]
+        if "max_llm_calls" in limits:
+            self._max_llm_calls = limits["max_llm_calls"]
 
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        # Restore original tools
+    def _restore_tools(self) -> None:
+        """Put the original tools back. Safe to call more than once."""
+        if not self._installed:
+            return
+        self._installed = False
         for name, original in self._originals.items():
             self._resolver.restore(self._agent, self._explicit_tools, name, original)
 
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self._restore_tools()
         self._trace = self._build_trace()
-        record_test_intercept(self)
-        pop_context()
+        unregister_intercept(self)

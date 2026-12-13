@@ -6,6 +6,8 @@ import pytest
 
 from agenthesis._testing import DummyAgent
 
+pytest_plugins = ["pytester"]
+
 
 @pytest.fixture
 def agent() -> DummyAgent:

@@ -1,174 +1,173 @@
-"""Context stack for connecting Intercept to invariant decorators.
+"""Per-test session state connecting Intercept contexts to invariants.
 
-Uses contextvars.ContextVar with immutable tuples for safe behavior
-in both threaded and async contexts. Mutable structures (like lists)
-would be shared across async tasks that inherit the same ContextVar
-reference, corrupting the stack.
+An :class:`InvariantSession` is opened by the invariant runner for every call
+of a decorated test (one per Hypothesis example) and closed when that call
+returns. Every ``Intercept`` entered while a session is active registers with
+it, and the session's invariants are checked against exactly those
+intercepts. Nothing survives the session: there is no "last exited context"
+fallback, so an invariant can never validate another test's trace.
+
+State lives in ``contextvars.ContextVar`` holding immutable tuples, so
+threaded and async code that copies the context never shares a mutable
+stack.
 """
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
-from collections.abc import Generator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from agenthesis.types import AgenthesisError
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from agenthesis.intercept import Intercept
+    from agenthesis.properties import Invariant
 
-_context_stack: contextvars.ContextVar[tuple[Intercept, ...]] = contextvars.ContextVar(
-    "_context_stack", default=()
+_session_stack: contextvars.ContextVar[tuple[InvariantSession, ...]] = contextvars.ContextVar(
+    "_agenthesis_session_stack", default=()
 )
-_context_last: contextvars.ContextVar[Intercept | None] = contextvars.ContextVar(
-    "_context_last", default=None
-)
-_pending_limits: contextvars.ContextVar[dict[str, int] | None] = contextvars.ContextVar(
-    "_pending_limits", default=None
-)
-_test_intercepts: contextvars.ContextVar[tuple[Intercept, ...]] = contextvars.ContextVar(
-    "_test_intercepts", default=()
-)
-_decorator_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
-    "_decorator_depth", default=0
+_intercept_stack: contextvars.ContextVar[tuple[Intercept, ...]] = contextvars.ContextVar(
+    "_agenthesis_intercept_stack", default=()
 )
 
-
-def push_context(ctx: Intercept) -> None:
-    """Push an Intercept context onto the stack."""
-    stack = _context_stack.get()
-    _context_stack.set((*stack, ctx))
+# Runtime limit keys understood by Intercept.
+LIMIT_KEYS = ("max_steps", "max_tokens", "max_llm_calls")
 
 
-def pop_context() -> Intercept:
-    """Pop the most recent Intercept context from the stack.
+class InvariantSession:
+    """Invariant state for a single run of a decorated test.
 
-    The popped context is saved as 'last' so invariant decorators
-    can access it after the with-block exits.
+    Use as a context manager. On entry the session becomes active; on exit it
+    is removed from the stack and any ``Intercept`` that was left open inside
+    it is unwound (tools restored). Call :meth:`finish` with the test's return
+    value before leaving the ``with`` block to evaluate the invariants.
     """
-    stack = _context_stack.get()
-    if not stack:
-        msg = "No active Intercept context to pop"
+
+    def __init__(self, invariants: Sequence[Invariant]) -> None:
+        self.invariants: tuple[Invariant, ...] = tuple(invariants)
+        self.intercepts: list[Intercept] = []
+        self._open: list[Intercept] = []
+        self._session_token: contextvars.Token[tuple[InvariantSession, ...]] | None = None
+        self._intercept_token: contextvars.Token[tuple[Intercept, ...]] | None = None
+
+    # -- lifecycle -----------------------------------------------------------
+
+    def __enter__(self) -> InvariantSession:
+        self._session_token = _session_stack.set((*_session_stack.get(), self))
+        # Snapshot the intercept stack so a leaked Intercept can't outlive us.
+        self._intercept_token = _intercept_stack.set(_intercept_stack.get())
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        for ctx in reversed(self._open):
+            ctx._restore_tools()
+        self._open.clear()
+        if self._intercept_token is not None:
+            _intercept_stack.reset(self._intercept_token)
+        if self._session_token is not None:
+            _session_stack.reset(self._session_token)
+
+    def finish(self, result: Any) -> None:
+        """Verify no Intercept leaked, then evaluate every invariant."""
+        if self._open:
+            names = ", ".join(repr(c) for c in self._open)
+            msg = (
+                f"Intercept left open at the end of the test: {names}. "
+                "Use 'with Intercept(agent) as ctx:' so it is always closed."
+            )
+            raise AgenthesisError(msg)
+        for invariant in self.invariants:
+            invariant.check(self, result)
+
+    # -- intercept registration ---------------------------------------------
+
+    def limits(self) -> dict[str, int]:
+        """Runtime limits requested by this session's invariants (tightest wins)."""
+        merged: dict[str, int] = {}
+        for invariant in self.invariants:
+            for key, value in invariant.limits().items():
+                merged[key] = min(merged[key], value) if key in merged else value
+        return merged
+
+    def _register(self, ctx: Intercept) -> None:
+        self.intercepts.append(ctx)
+        self._open.append(ctx)
+
+    def _unregister(self, ctx: Intercept) -> None:
+        if ctx in self._open:
+            self._open.remove(ctx)
+
+    def require_intercepts(self, invariant_name: str) -> tuple[Intercept, ...]:
+        """Return the registered intercepts, or raise if the test opened none."""
+        if not self.intercepts:
+            msg = (
+                f"@{invariant_name} has no trace to check: no Intercept was opened during "
+                "this test. Wrap the agent call in 'with Intercept(agent):'."
+            )
+            raise AgenthesisError(msg)
+        return tuple(self.intercepts)
+
+
+def active_sessions() -> tuple[InvariantSession, ...]:
+    """All sessions currently open, outermost first."""
+    return _session_stack.get()
+
+
+def register_intercept(ctx: Intercept) -> dict[str, int]:
+    """Push an entered Intercept and register it with every open session.
+
+    Returns the runtime limits the open sessions request (tightest wins).
+    """
+    _intercept_stack.set((*_intercept_stack.get(), ctx))
+    limits: dict[str, int] = {}
+    for session in _session_stack.get():
+        session._register(ctx)
+        for key, value in session.limits().items():
+            limits[key] = min(limits[key], value) if key in limits else value
+    return limits
+
+
+def unregister_intercept(ctx: Intercept) -> None:
+    """Remove an exiting Intercept from the active stack and its sessions."""
+    stack = _intercept_stack.get()
+    if ctx not in stack:
+        msg = "Intercept is not active; it was already exited or never entered"
         raise AgenthesisError(msg)
-    ctx = stack[-1]
-    _context_stack.set(stack[:-1])
-    _context_last.set(ctx)
-    return ctx
+    index = len(stack) - 1 - stack[::-1].index(ctx)
+    _intercept_stack.set(stack[:index] + stack[index + 1 :])
+    for session in _session_stack.get():
+        session._unregister(ctx)
+
+
+def get_active_intercept() -> Intercept | None:
+    """The innermost Intercept currently open, or None."""
+    stack = _intercept_stack.get()
+    return stack[-1] if stack else None
 
 
 def get_current_intercept() -> Intercept:
-    """Get the currently active or most recently exited Intercept context.
+    """The innermost Intercept currently open.
 
-    First checks the active stack, then falls back to the last exited context.
-    This allows invariant decorators to work both inside and after a with-block.
+    Raises AgenthesisError when no Intercept is open. There is deliberately
+    no fallback to a previously exited context.
     """
-    stack = _context_stack.get()
-    if stack:
-        return stack[-1]
-
-    last = _context_last.get()
-    if last is not None:
-        return last
-
-    msg = "No active Intercept context. Use 'with Intercept(agent) as ctx:' first."
-    raise AgenthesisError(msg)
+    ctx = get_active_intercept()
+    if ctx is None:
+        msg = "No active Intercept context. Use 'with Intercept(agent) as ctx:' first."
+        raise AgenthesisError(msg)
+    return ctx
 
 
-def set_pending_limits(**limits: int) -> None:
-    """Store limits to be ingested by Intercept.__enter__.
-
-    .. deprecated:: Use :func:`decorator_scope` with keyword arguments instead.
-    """
-    current = _pending_limits.get()
-    if current is None:
-        _pending_limits.set(dict(limits))
-    else:
-        _pending_limits.set({**current, **limits})
+def leaked_state() -> tuple[tuple[InvariantSession, ...], tuple[Intercept, ...]]:
+    """Sessions and intercepts still open (used by the pytest plugin)."""
+    return _session_stack.get(), _intercept_stack.get()
 
 
-def read_pending_limits() -> dict[str, int] | None:
-    """Read pending limits without clearing them.
-
-    Called by Intercept.__enter__ so that multiple Intercept contexts
-    within the same decorated test all inherit the same limits.
-    """
-    return _pending_limits.get()
-
-
-def record_test_intercept(ctx: Intercept) -> None:
-    """Append an exited Intercept to the test-scoped accumulator."""
-    current = _test_intercepts.get()
-    _test_intercepts.set((*current, ctx))
-
-
-def get_all_test_intercepts() -> tuple[Intercept, ...]:
-    """Return all Intercepts that exited during this test.
-
-    Falls back to get_current_intercept() wrapped in a tuple
-    if no intercepts have been recorded (backward compatibility).
-    """
-    recorded = _test_intercepts.get()
-    if recorded:
-        return recorded
-    return (get_current_intercept(),)
-
-
-def clear_test_state() -> None:
-    """Clear all test-scoped state: pending limits and recorded intercepts."""
-    _pending_limits.set(None)
-    _test_intercepts.set(())
-
-
-@contextlib.contextmanager
-def decorator_scope(**limits: int) -> Generator[None, None, None]:
-    """Context manager for invariant decorator scope.
-
-    Uses ContextVar tokens to ensure state is properly restored even
-    if the decorated test raises an exception. Limits passed as keyword
-    arguments are merged with any existing pending limits and tracked
-    via token-based restoration, making this safe under concurrent or
-    async execution.
-
-    Only the outermost decorator scope clears recorded intercepts on exit.
-    """
-    depth_token = _decorator_depth.set(_decorator_depth.get() + 1)
-
-    # Merge incoming limits with any already pending, track via token
-    current = _pending_limits.get()
-    if limits:
-        new_limits = {**current, **limits} if current else dict(limits)
-    else:
-        new_limits = current
-    limits_token = _pending_limits.set(new_limits)
-
-    try:
-        yield
-    finally:
-        _pending_limits.reset(limits_token)
-        _decorator_depth.reset(depth_token)
-        if _decorator_depth.get() == 0:
-            _test_intercepts.set(())
-
-
-def enter_decorator() -> None:
-    """Increment decorator depth. Called at the start of each invariant decorator.
-
-    .. deprecated:: Use :func:`decorator_scope` context manager instead.
-    """
-    _decorator_depth.set(_decorator_depth.get() + 1)
-
-
-def exit_decorator() -> None:
-    """Decrement decorator depth. Only the outermost decorator clears test state.
-
-    .. deprecated:: Use :func:`decorator_scope` context manager instead.
-    """
-    depth = _decorator_depth.get() - 1
-    _decorator_depth.set(depth)
-    if depth == 0:
-        clear_test_state()
-
-
-# Backward-compatible alias
-clear_pending_limits = clear_test_state
+def reset_state() -> None:
+    """Restore tools of any open Intercept and clear all session state."""
+    for ctx in reversed(_intercept_stack.get()):
+        ctx._restore_tools()
+    _intercept_stack.set(())
+    _session_stack.set(())

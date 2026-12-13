@@ -5,11 +5,14 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
+from agenthesis._context import leaked_state, reset_state
 from agenthesis.report import report_failure, report_success
 from agenthesis.types import InvariantViolation
 
 if TYPE_CHECKING:
-    import pytest
+    from collections.abc import Generator
 
 _FALSIFYING_RE = re.compile(r"Falsifying example:.*?\(.*?prompt=['\"](.+?)['\"]", re.DOTALL)
 
@@ -44,6 +47,27 @@ def _find_invariant_violation(excinfo: pytest.ExceptionInfo[Any]) -> InvariantVi
             return exc
         exc = exc.__cause__ or exc.__context__
     return None
+
+
+@pytest.fixture(autouse=True)
+def _agenthesis_isolate_state() -> Generator[None, None, None]:
+    """Guarantee that no Agenthesis session or Intercept outlives a test.
+
+    State left behind by a previous test is cleared before this one starts.
+    If this test leaves an Intercept or invariant session open, its tools are
+    restored, the state is cleared, and the test errors in teardown.
+    """
+    reset_state()
+    yield
+    sessions, intercepts = leaked_state()
+    reset_state()
+    if sessions or intercepts:
+        pytest.fail(
+            f"Agenthesis state leaked out of the test: {len(intercepts)} open Intercept(s), "
+            f"{len(sessions)} open invariant session(s). Use 'with Intercept(agent):' "
+            "so every Intercept is closed.",
+            pytrace=False,
+        )
 
 
 def pytest_exception_interact(
