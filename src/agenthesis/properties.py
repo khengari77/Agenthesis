@@ -6,6 +6,10 @@ it to a single runner around the test function. Stacked invariant decorators
 share that runner, so every call of the test gets exactly one
 :class:`~agenthesis._context.InvariantSession` that sees only the
 ``Intercept`` contexts opened during that call.
+
+On a Hypothesis test the runner wraps the inner test, so invariants are
+checked inside each example whether they are written above or below
+``@given``.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ import re
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from agenthesis._context import InvariantSession
-from agenthesis.types import InvariantViolation
+from agenthesis.types import AgenthesisError, InvariantViolation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -56,12 +60,49 @@ def _make_runner[**P, R](fn: Callable[P, R], invariants: list[Invariant]) -> Cal
     return runner
 
 
+def _is_hypothesis_test(fn: Any) -> bool:
+    return bool(getattr(fn, "is_hypothesis_test", False)) and hasattr(fn, "hypothesis")
+
+
 def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
-    """Attach an invariant to fn, reusing fn's runner if it already has one."""
+    """Attach an invariant so that it is evaluated once per test run.
+
+    - fn already has a runner: add the invariant to it.
+    - fn is a Hypothesis test (the decorator sits above ``@given``): install the
+      runner around Hypothesis's inner test, so the invariant is checked inside
+      every example and a violation becomes a normal failing, shrinkable
+      example. Decorator order therefore does not matter.
+    - otherwise: wrap fn in a new runner.
+    """
     existing = getattr(fn, _INVARIANTS_ATTR, None)
     if isinstance(existing, list):
         existing.append(invariant)
         return fn
+
+    if _is_hypothesis_test(fn):
+        inner = fn.hypothesis.inner_test  # type: ignore[attr-defined]
+        inner_existing = getattr(inner, _INVARIANTS_ATTR, None)
+        if isinstance(inner_existing, list):
+            inner_existing.append(invariant)
+        else:
+            fn.hypothesis.inner_test = _make_runner(inner, [invariant])  # type: ignore[attr-defined]
+        return fn
+
+    wrapped = getattr(fn, "__wrapped__", None)
+    seen: set[int] = set()
+    while wrapped is not None and id(wrapped) not in seen:
+        seen.add(id(wrapped))
+        if _is_hypothesis_test(wrapped):
+            msg = (
+                f"@{invariant.name} was applied to {getattr(fn, '__qualname__', fn)!r}, which "
+                "wraps a Hypothesis @given test inside another decorator. The invariant "
+                "would only be checked once after all examples ran, so Hypothesis could not "
+                "report or shrink the failing example. Put invariant decorators directly "
+                "above or below @given."
+            )
+            raise AgenthesisError(msg)
+        wrapped = getattr(wrapped, "__wrapped__", None)
+
     return _make_runner(fn, [invariant])
 
 
