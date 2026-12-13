@@ -395,7 +395,9 @@ class _OutputMatchesGrammar(Invariant):
 def max_steps(n: int) -> Invariant:
     """Assert that the agent completes in at most n steps.
 
-    Installs a runtime limit on every Intercept opened during the test, so
+    A step is a tool call, unless the agent reports its own steps with
+    ``Intercept.record_step()``: once it has recorded one, only recorded steps
+    count. Installs a runtime limit on every Intercept opened during the test, so
     execution aborts as soon as it is exceeded, and re-checks post-mortem.
     """
     return _MaxSteps(n)

@@ -88,7 +88,9 @@ def _make_schema_test():
     return test_extractor_always_produces_valid_schema
 
 
-# Create the test at module level so pytest discovers it
+# Create the test at module level so pytest discovers it. It FAILS on purpose:
+# long inputs make the agent emit age="NaN". examples/conftest.py marks it
+# xfail(strict=True), so `pytest examples/` stays green while it fails.
 test_extractor_always_produces_valid_schema = _make_schema_test()
 
 

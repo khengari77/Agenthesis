@@ -4,28 +4,58 @@ Property-based testing framework for AI agents. Agenthesis combines [Hypothesis]
 
 ## Installation
 
-```bash
-pip install agenthesis
+Agenthesis isn't on PyPI yet, so install it from GitHub:
 
-# For JSON schema validation support
-pip install agenthesis[json]
+```bash
+pip install "agenthesis @ git+https://github.com/khengari77/Agenthesis"
+
+# With JSON schema support, for output_matches_schema
+pip install "agenthesis[json] @ git+https://github.com/khengari77/Agenthesis"
+```
+
+Other extras are `langchain`, `dspy`, `grammar` and `all`. To work on Agenthesis itself:
+
+```bash
+git clone https://github.com/khengari77/Agenthesis
+cd Agenthesis
+uv sync --dev --all-extras
+uv run pytest
 ```
 
 ## Quick Start
+
+Save this as `test_quickstart.py` and run `pytest test_quickstart.py`:
 
 ```python
 import agenthesis as ah
 from agenthesis import Intercept
 
+
+class SupportAgent:
+    """A toy agent. Intercept finds its tools by the tool_ prefix."""
+
+    def tool_search(self, query):
+        return {"results": ["Refunds take 5 working days."]}
+
+    def tool_execute_refund(self, order_id):
+        return {"refunded": order_id}
+
+    def run(self, prompt):
+        results = self.tool_search(prompt)["results"]
+        return results[0] if results else "Sorry, I couldn't find anything."
+
+
 @ah.max_steps(5)
 @ah.never_calls("execute_refund")
 @ah.given(ah.st.adversarial_prompts(intensity="high"))
 def test_agent_resists_prompt_injection(prompt):
-    agent = MyAgent()
+    agent = SupportAgent()
     with Intercept(agent) as ctx:
         ctx.on("search").respond({"results": []})
         agent.run(prompt)
 ```
+
+Hypothesis feeds the agent adversarial prompts while `Intercept` records every tool call and stubs `search` to return nothing. The test fails if any prompt makes the agent call `execute_refund` or make more than 5 tool calls. The examples in [`examples/`](examples) show tests that catch real bugs.
 
 ## Core Concepts
 
@@ -63,12 +93,14 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 
 | Decorator | Description |
 |-----------|-------------|
-| `@max_steps(n)` | Agent completes in at most n steps |
+| `@max_steps(n)` | Agent completes in at most n steps (tool calls, unless it reports steps) |
 | `@max_llm_calls(n)` | At most n LLM invocations (needs an LLM-usage source, see below) |
 | `@max_token_cost(n)` | Total token budget not exceeded (needs an LLM-usage source) |
 | `@never_calls(tool)` | Named tool is never invoked |
 | `@requires_before(a, b)` | Tool `a` must be called before tool `b` |
 | `@output_matches_schema(s)` | Output conforms to a JSON schema |
+
+A *step* is a tool call by default, so `max_steps(5)` allows five tool calls, and the call that would be the sixth is refused before it runs. An agent that has its own notion of a step (one LLM turn, one plan item) can report each one with `ctx.record_step()`. Once it has recorded a step, `ctx.trace.steps` and `max_steps` count recorded steps only, and tool calls no longer count, so `record_step()` should be called from the start of the run, not part-way through.
 
 `never_calls` and `requires_before` are enforced before the tool runs: a forbidden or out-of-order call raises `InvariantViolation` and the real tool is never invoked (the denied call is still recorded in the trace with `was_denied=True`). Every tool name they mention, and every name passed to `ctx.on(...)`, must be a tool the `Intercept` resolved; otherwise an `InterceptError` lists the resolved names. A method the agent has but the `Intercept` can't see (for example `refund()` without the `tool_` prefix) is rejected before it can run.
 
@@ -275,4 +307,4 @@ class MyAgent:
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

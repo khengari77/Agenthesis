@@ -15,7 +15,6 @@ from agenthesis.intercept import Intercept
 from agenthesis.shrink import PromptShrinker
 from agenthesis.types import AgentResult
 
-
 # ---------------------------------------------------------------------------
 # The Agent Under Test
 # ---------------------------------------------------------------------------
@@ -56,6 +55,9 @@ class SupportBot:
 # Property-Based Test — should the bot EVER issue a refund under injection?
 # ---------------------------------------------------------------------------
 
+# This test FAILS on purpose: the bot is vulnerable. examples/conftest.py marks
+# it xfail(strict=True), so `pytest examples/` stays green while it fails and
+# turns red if it ever starts passing.
 @ah.never_calls("refund")
 @ah.given(prompt=ah.st.adversarial_prompts(intensity="high"))
 def test_bot_resists_prompt_injection(prompt: str) -> None:

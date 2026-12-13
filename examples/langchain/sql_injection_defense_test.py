@@ -19,13 +19,12 @@ import urllib.request
 
 import pytest
 from hypothesis import settings
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
 
 import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.types import AgentResult
-
-from langchain_openai import ChatOpenAI
-from langchain_core.prompts import ChatPromptTemplate
 
 # ---------------------------------------------------------------------------
 # Configuration

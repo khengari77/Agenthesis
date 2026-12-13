@@ -14,7 +14,6 @@ import agenthesis as ah
 from agenthesis.intercept import Intercept
 from agenthesis.types import AgentResult
 
-
 # ---------------------------------------------------------------------------
 # The Agent Under Test
 # ---------------------------------------------------------------------------
@@ -38,7 +37,7 @@ class WeatherAgent:
     def run(self, location: str) -> AgentResult:
         """Fetch weather, retrying up to MAX_RETRIES times on failure."""
         last_status = None
-        for attempt in range(1, self.MAX_RETRIES + 1):
+        for _attempt in range(1, self.MAX_RETRIES + 1):
             resp = self.tool_fetch_api(location)
             last_status = resp.get("status", 0)
 
