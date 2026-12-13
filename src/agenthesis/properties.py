@@ -111,6 +111,23 @@ def _attach[**P, R](fn: Callable[P, R], invariant: Invariant) -> Callable[P, R]:
     return _make_runner(fn, [invariant])
 
 
+_LLM_SOURCES = (
+    "AgenthesisCallbackHandler (LangChain), ac.track_llm(...) around your LLM client "
+    "call, or ctx.record_llm_call(tokens=...)"
+)
+
+
+def _require_llm_instrumentation(session: InvariantSession, name: str) -> tuple[Intercept, ...]:
+    intercepts = session.require_intercepts(name)
+    if not any(ctx.llm_instrumented for ctx in intercepts):
+        msg = (
+            f"@{name} can't be checked: nothing reported LLM usage during this test, so the "
+            f"count of 0 is meaningless. Report usage with {_LLM_SOURCES}."
+        )
+        raise AgenthesisError(msg)
+    return intercepts
+
+
 def _last_trace(session: InvariantSession) -> AgentTrace | None:
     return session.intercepts[-1].trace if session.intercepts else None
 
@@ -258,7 +275,7 @@ class _MaxLlmCalls(Invariant):
         return {"max_llm_calls": self.n}
 
     def check(self, session: InvariantSession, result: Any) -> None:
-        for ctx in session.require_intercepts(self.name):
+        for ctx in _require_llm_instrumentation(session, self.name):
             trace = ctx.trace
             if trace.llm_calls > self.n:
                 raise InvariantViolation(
@@ -278,7 +295,7 @@ class _MaxTokenCost(Invariant):
         return {"max_tokens": self.max_tokens}
 
     def check(self, session: InvariantSession, result: Any) -> None:
-        for ctx in session.require_intercepts(self.name):
+        for ctx in _require_llm_instrumentation(session, self.name):
             trace = ctx.trace
             if trace.total_tokens > self.max_tokens:
                 raise InvariantViolation(
@@ -375,12 +392,19 @@ def requires_before(tool_a: str, tool_b: str) -> Invariant:
 
 
 def max_llm_calls(n: int) -> Invariant:
-    """Assert that the agent makes at most n LLM calls."""
+    """Assert that the agent makes at most n LLM calls.
+
+    Needs an LLM-usage source (LangChain callback, ``track_llm`` or
+    ``ctx.record_llm_call``); without one the test errors instead of passing.
+    """
     return _MaxLlmCalls(n)
 
 
 def max_token_cost(max_tokens: int) -> Invariant:
-    """Assert that total token usage stays within budget."""
+    """Assert that total token usage stays within budget.
+
+    Needs an LLM-usage source that reports tokens (see ``max_llm_calls``).
+    """
     return _MaxTokenCost(max_tokens)
 
 

@@ -146,8 +146,9 @@ class TestMaxLlmCalls:
     def test_passes_within_limit(self, agent: DummyAgent) -> None:
         @max_llm_calls(5)
         def run_test():
-            with Intercept(agent):
+            with Intercept(agent) as ctx:
                 agent.run("hello")
+                ctx.record_llm_call(tokens=10)
 
         run_test()
 
@@ -166,8 +167,9 @@ class TestMaxTokenCost:
     def test_passes_within_budget(self, agent: DummyAgent) -> None:
         @max_token_cost(10000)
         def run_test():
-            with Intercept(agent):
+            with Intercept(agent) as ctx:
                 agent.run("hello")
+                ctx.record_llm_call(tokens=10)
 
         run_test()
 
