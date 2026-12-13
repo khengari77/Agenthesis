@@ -130,3 +130,7 @@ class AgentAbort(BaseException):  # noqa: N818
 
 class InterceptError(AgenthesisError):
     """Raised when tool interception fails."""
+
+
+class AgenthesisWarning(UserWarning):
+    """Warned when a test is set up so that something goes unchecked."""
