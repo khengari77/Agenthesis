@@ -66,6 +66,8 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 | `@requires_before(a, b)` | Tool `a` must be called before tool `b` |
 | `@output_matches_schema(s)` | Output conforms to a JSON schema |
 
+`never_calls` and `requires_before` are enforced before the tool runs: a forbidden or out-of-order call raises `InvariantViolation` and the real tool is never invoked (the denied call is still recorded in the trace with `was_denied=True`). Every tool name they mention, and every name passed to `ctx.on(...)`, must be a tool the `Intercept` resolved; otherwise an `InterceptError` lists the resolved names. A method the agent has but the `Intercept` can't see (for example `refund()` without the `tool_` prefix) is rejected before it can run.
+
 ### Fuzzing Strategies
 
 Hypothesis strategies for generating adversarial inputs:

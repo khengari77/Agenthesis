@@ -18,6 +18,7 @@ class ToolCall:
     result: Any
     timestamp: float
     was_intercepted: bool
+    was_denied: bool = False
 
 
 @dataclass(frozen=True)

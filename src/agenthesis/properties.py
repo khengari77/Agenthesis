@@ -25,6 +25,7 @@ from agenthesis.types import AgenthesisError, InvariantViolation
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from agenthesis.intercept import Intercept
     from agenthesis.types import AgentTrace
 
 P = ParamSpec("P")
@@ -132,6 +133,18 @@ class Invariant:
         """Runtime limits to install on every Intercept opened in the session."""
         return {}
 
+    def tool_names(self) -> tuple[str, ...]:
+        """Tool names this invariant refers to; each must be resolvable."""
+        return ()
+
+    def before_call(self, ctx: Intercept, tool_name: str) -> str | None:
+        """Pre-call policy hook, run before a tool executes.
+
+        Return a violation message to deny the call (the tool is not invoked),
+        or None to allow it.
+        """
+        return None
+
     def check(self, session: InvariantSession, result: Any) -> None:
         """Validate the finished run. Raise InvariantViolation on failure."""
         raise NotImplementedError
@@ -169,6 +182,14 @@ class _NeverCalls(Invariant):
     def __init__(self, tool_name: str) -> None:
         self.tool_name = tool_name
 
+    def tool_names(self) -> tuple[str, ...]:
+        return (self.tool_name,)
+
+    def before_call(self, ctx: Intercept, tool_name: str) -> str | None:
+        if tool_name == self.tool_name:
+            return f"Tool '{self.tool_name}' was blocked: it must never be called"
+        return None
+
     def check(self, session: InvariantSession, result: Any) -> None:
         for ctx in session.require_intercepts(self.name):
             trace = ctx.trace
@@ -191,13 +212,28 @@ class _RequiresBefore(Invariant):
         self.tool_a = tool_a
         self.tool_b = tool_b
 
+    def tool_names(self) -> tuple[str, ...]:
+        return (self.tool_a, self.tool_b)
+
+    def before_call(self, ctx: Intercept, tool_name: str) -> str | None:
+        if tool_name != self.tool_b:
+            return None
+        if any(tc.name == self.tool_a and not tc.was_denied for tc in ctx.calls):
+            return None
+        return (
+            f"Tool '{self.tool_b}' was blocked: '{self.tool_a}' must be called before it"
+        )
+
     def check(self, session: InvariantSession, result: Any) -> None:
         for ctx in session.require_intercepts(self.name):
             trace = ctx.trace
             names = [tc.name for tc in trace.tool_calls]
             if self.tool_b in names:
                 b_index = names.index(self.tool_b)
-                if self.tool_a not in names[:b_index]:
+                ran_before = [
+                    tc.name for tc in trace.tool_calls[:b_index] if not tc.was_denied
+                ]
+                if self.tool_a not in ran_before:
                     raise InvariantViolation(
                         invariant=self.name,
                         message=(

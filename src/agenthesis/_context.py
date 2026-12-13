@@ -17,7 +17,7 @@ from __future__ import annotations
 import contextvars
 from typing import TYPE_CHECKING, Any
 
-from agenthesis.types import AgenthesisError
+from agenthesis.types import AgenthesisError, InterceptError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -78,8 +78,26 @@ class InvariantSession:
                 "Use 'with Intercept(agent) as ctx:' so it is always closed."
             )
             raise AgenthesisError(msg)
+        self._validate_tool_names()
         for invariant in self.invariants:
             invariant.check(self, result)
+
+    def _validate_tool_names(self) -> None:
+        """Every tool an invariant names must be one the Intercepts resolved."""
+        if not self.intercepts:
+            return
+        resolved: set[str] = set()
+        for ctx in self.intercepts:
+            resolved.update(ctx.tool_names)
+        for invariant in self.invariants:
+            unknown = sorted(set(invariant.tool_names()) - resolved)
+            if unknown:
+                msg = (
+                    f"@{invariant.name} names tool(s) {unknown} that no Intercept in this "
+                    f"test resolved. Resolved tools: {sorted(resolved)}. Check the name, or "
+                    "expose the tool as tool_<name>, via ToolKit, or with Intercept(tools=...)."
+                )
+                raise InterceptError(msg)
 
     # -- intercept registration ---------------------------------------------
 
@@ -113,6 +131,11 @@ class InvariantSession:
 def active_sessions() -> tuple[InvariantSession, ...]:
     """All sessions currently open, outermost first."""
     return _session_stack.get()
+
+
+def active_invariants() -> tuple[Invariant, ...]:
+    """Invariants of every open session, outermost session first."""
+    return tuple(inv for session in _session_stack.get() for inv in session.invariants)
 
 
 def register_intercept(ctx: Intercept) -> dict[str, int]:

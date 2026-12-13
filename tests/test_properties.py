@@ -87,6 +87,8 @@ class TestMaxSteps:
 
 class TestNeverCalls:
     def test_passes_when_tool_not_called(self, agent: DummyAgent) -> None:
+        agent.set_tool("execute_refund", lambda: "refunded")
+
         @never_calls("execute_refund")
         def run_test():
             with Intercept(agent):
@@ -132,7 +134,7 @@ class TestRequiresBefore:
     def test_passes_when_second_tool_not_called(self, agent: DummyAgent) -> None:
         """If tool_b is never called, the invariant is satisfied."""
 
-        @requires_before("search", "nonexistent_tool")
+        @requires_before("search", "weather")
         def run_test():
             with Intercept(agent):
                 agent.run("search for info")
