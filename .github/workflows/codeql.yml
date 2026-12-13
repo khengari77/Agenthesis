@@ -36,6 +36,11 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-and-quality
+          # vulture-allowlist.py is bare names by design (that's how vulture
+          # allowlists work), so every line would be "statement has no effect".
+          config: |
+            paths-ignore:
+              - vulture-allowlist.py
 
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
