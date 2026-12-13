@@ -87,6 +87,11 @@ class ToolStub:
         self._sequence_index = 0
         return self
 
+    def _reset(self) -> None:
+        """Start a fresh run: a respond_sequence starts again from its first value."""
+        with self._lock:
+            self._sequence_index = 0
+
     def _execute(self, *args: Any, **kwargs: Any) -> Any:
         """Execute the stub according to its configured mode."""
         if self._mode == "respond":
@@ -116,8 +121,17 @@ class ToolStub:
         raise InterceptError(msg)
 
 
+_MISSING: Any = object()
+
+
 class DefaultResolver:
     """Default resolver: ToolKit protocol, explicit dicts, and tool_* attributes."""
+
+    def __init__(self) -> None:
+        # Per tool name: what the instance ``__dict__`` held for ``tool_<name>``
+        # before install (_MISSING if nothing), or no entry for agents without
+        # a ``__dict__`` (``__slots__``).
+        self._saved: dict[str, Any] = {}
 
     def resolve(
         self, agent: Any, explicit_tools: dict[str, Callable[..., Any]] | None
@@ -153,8 +167,12 @@ class DefaultResolver:
         elif agent is not None and isinstance(agent, ToolKit):
             agent.set_tool(name, wrapper)
         elif agent is not None and hasattr(agent, f"tool_{name}"):
+            attr_name = f"tool_{name}"
+            instance_dict = getattr(agent, "__dict__", None)
+            if isinstance(instance_dict, dict):
+                self._saved.setdefault(name, instance_dict.get(attr_name, _MISSING))
             try:
-                setattr(agent, f"tool_{name}", wrapper)
+                setattr(agent, attr_name, wrapper)
             except AttributeError as e:
                 msg = (
                     f"Cannot intercept tool_{name} on {type(agent).__name__}: "
@@ -175,8 +193,15 @@ class DefaultResolver:
             agent.set_tool(name, original)
         elif agent is not None and hasattr(agent, f"tool_{name}"):
             attr_name = f"tool_{name}"
-            if attr_name in getattr(agent, "__dict__", {}):
-                delattr(agent, attr_name)
+            instance_dict = getattr(agent, "__dict__", None)
+            if name in self._saved and isinstance(instance_dict, dict):
+                saved = self._saved.pop(name)
+                if saved is _MISSING:
+                    # The tool came from the class: drop the instance override.
+                    instance_dict.pop(attr_name, None)
+                else:
+                    # The tool was itself an instance attribute: put it back.
+                    instance_dict[attr_name] = saved
             else:
                 setattr(agent, attr_name, original)
 
@@ -211,9 +236,13 @@ class Intercept:
         self._step_counter: int = 0
         self._llm_call_counter: int = 0
         self._token_counter: int = 0
+        # Effective runtime limits: the tighter of what was set on this Intercept
+        # (set_*_limit) and what the current test's invariants request.
         self._max_steps: int | None = None
         self._max_tokens: int | None = None
         self._max_llm_calls: int | None = None
+        self._own_limits: dict[str, int] = {}
+        self._session_limits: dict[str, int] = {}
         self._installed: bool = False
         self._policies: tuple[Invariant, ...] = ()
         self._sessions: tuple[InvariantSession, ...] = ()
@@ -246,15 +275,29 @@ class Intercept:
 
     def set_step_limit(self, n: int) -> None:
         """Set a runtime step limit that aborts execution immediately."""
-        self._max_steps = n
+        self._own_limits["max_steps"] = n
+        self._apply_limits()
 
     def set_token_limit(self, n: int) -> None:
         """Set a runtime token limit that aborts execution immediately."""
-        self._max_tokens = n
+        self._own_limits["max_tokens"] = n
+        self._apply_limits()
 
     def set_llm_call_limit(self, n: int) -> None:
         """Set a runtime LLM call limit that aborts execution immediately."""
-        self._max_llm_calls = n
+        self._own_limits["max_llm_calls"] = n
+        self._apply_limits()
+
+    def _apply_limits(self) -> None:
+        """Effective limit per kind: the tightest of our own and the session's."""
+
+        def tightest(key: str) -> int | None:
+            values = [d[key] for d in (self._own_limits, self._session_limits) if key in d]
+            return min(values) if values else None
+
+        self._max_steps = tightest("max_steps")
+        self._max_tokens = tightest("max_tokens")
+        self._max_llm_calls = tightest("max_llm_calls")
 
     def record_step(self) -> None:
         """Manually record an agent step (for agents that report steps)."""
@@ -490,6 +533,15 @@ class Intercept:
         return self._resolver.resolve(self._agent, self._explicit_tools)
 
     def __enter__(self) -> Intercept:
+        if self._installed:
+            msg = (
+                "This Intercept is already active. Open a separate Intercept for a "
+                "nested context."
+            )
+            raise InterceptError(msg)
+        # An Intercept can be reused one ``with`` block after another. Stubs and
+        # set_*_limit() calls are configuration and carry over; everything
+        # recorded, and the previous test's invariant limits, start fresh.
         self._taken_over = False
         self._start_time = time.monotonic()
         self._calls.clear()
@@ -503,6 +555,7 @@ class Intercept:
         self._validate_names(tools)
         for stub_name, stub in self._stubs.items():
             stub._original = tools[stub_name]
+            stub._reset()
         self._policies = active_invariants()
         self._originals = {}
         self._async_originals = {}
@@ -531,14 +584,9 @@ class Intercept:
         # ingest the runtime limits their invariants request.
         self._tripped = None
         self._llm_instrumented = False
-        limits = register_intercept(self)
+        self._session_limits = dict(register_intercept(self))
         self._sessions = tuple(s for s in active_sessions() if self in s.intercepts)
-        if "max_steps" in limits:
-            self._max_steps = limits["max_steps"]
-        if "max_tokens" in limits:
-            self._max_tokens = limits["max_tokens"]
-        if "max_llm_calls" in limits:
-            self._max_llm_calls = limits["max_llm_calls"]
+        self._apply_limits()
 
         return self
 

@@ -51,6 +51,8 @@ Intercept discovers tools automatically via:
 2. `ToolKit` protocol (`get_tools()` / `set_tool()`)
 3. Attribute discovery (`tool_*` methods on the agent)
 
+On exit every tool is put back exactly as it was, whether it was a method, an attribute set on the instance (`self.tool_search = client.search`) or a `__slots__` attribute. An `Intercept` can be reused for one `with` block after another: stubs and `set_*_limit()` calls carry over, while calls, counters and the previous test's invariant limits start fresh. Entering an `Intercept` that is already active raises `InterceptError`.
+
 ### Invariant Decorators
 
 Decorators that assert behavioral properties. They enforce limits at runtime (aborting immediately when exceeded) and also validate post-mortem.
