@@ -354,6 +354,14 @@ class Intercept:
                 intercept._abort(intercept._tripped)
             intercept._abort(make_violation())
 
+        def _violation_factory(invariant: str, message: str) -> Callable[[], InvariantViolation]:
+            def make() -> InvariantViolation:
+                return InvariantViolation(
+                    invariant=invariant, message=message, trace=intercept._build_trace()
+                )
+
+            return make
+
         def _before_call(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
             """Refuse the call before the tool runs if it must not happen."""
             if intercept._tripped is not None:
@@ -362,15 +370,7 @@ class Intercept:
             for policy in intercept._policies:
                 reason = policy.before_call(intercept, name)
                 if reason is not None:
-                    _deny(
-                        args,
-                        kwargs,
-                        lambda policy=policy, reason=reason: InvariantViolation(
-                            invariant=policy.name,
-                            message=reason,
-                            trace=intercept._build_trace(),
-                        ),
-                    )
+                    _deny(args, kwargs, _violation_factory(policy.name, reason))
 
             # Step limit: when no manual record_step() is used, steps are
             # len(calls), so refuse the call that would exceed the limit.
