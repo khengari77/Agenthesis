@@ -62,10 +62,12 @@ class TestLangChainResolver:
             return "wrapped"
 
         resolver.install(None, None, "search", wrapper)
-        assert t._run is wrapper
+        assert t._run.__wrapped__ == original_run  # signature-preserving adapter
+        assert t._run(q="x", config={}) == "wrapped"
 
         resolver.restore(None, None, "search", original_run)
-        assert t._run is original_run
+        assert t._run == original_run
+        assert "_run" not in t.__dict__
 
     def test_intercept_with_langchain_resolver(self) -> None:
         from agenthesis.integrations.langchain.resolver import LangChainResolver

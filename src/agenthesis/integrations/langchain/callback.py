@@ -40,7 +40,16 @@ def _tokens_from_llm_result(response: LLMResult) -> int:
 
 
 class AgenthesisCallbackHandler(BaseCallbackHandler):
-    """LangChain callback handler that records events into the active Intercept context."""
+    """LangChain callback handler that records events into the active Intercept context.
+
+    It reports LLM calls and token usage. Tool calls are recorded by the
+    Intercept's wrappers when ``LangChainResolver`` wrapped the tool; the
+    handler records only tools the Intercept did not wrap, so each call is
+    recorded once. ``raise_error`` is set so that a refused call or a breached
+    limit is not swallowed by LangChain's callback manager.
+    """
+
+    raise_error: bool = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -67,12 +76,11 @@ class AgenthesisCallbackHandler(BaseCallbackHandler):
             return  # No open Intercept: nothing to record into
 
         total_tokens = _tokens_from_llm_result(response)
-
-        # The breach propagates — NOT inside try/except.
-        # Increment local counters AFTER ctx call so they stay in sync on violation.
-        ctx.record_llm_call(tokens=total_tokens)
+        # Count locally first so the adapter's trace includes the call that
+        # breached a limit; the breach then propagates (raise_error=True).
         self._llm_calls += 1
         self._total_tokens += total_tokens
+        ctx.record_llm_call(tokens=total_tokens)
 
     def on_tool_start(
         self,
@@ -80,54 +88,48 @@ class AgenthesisCallbackHandler(BaseCallbackHandler):
         input_str: str,
         **kwargs: Any,
     ) -> None:
+        self._tool_calls += 1
         ctx = get_active_intercept()
         if ctx is None:
             return  # No open Intercept: nothing to record into
 
+        name = (serialized or {}).get("name") or kwargs.get("name") or "unknown"
+        if name in ctx.tool_names:
+            return  # The Intercept's wrapper records this call.
+
+        arguments = {"input": kwargs.get("inputs") or input_str}
+        # Refuses the call (recorded as denied) if a policy or limit forbids it.
+        ctx.before_tool_call(name, arguments)
         run_id = kwargs.get("run_id")
         if run_id is not None:
-            self._pending_tools[run_id] = {
-                "name": serialized.get("name", "unknown"),
-                "input": input_str,
-                "start_time": time.monotonic(),
-            }
+            self._pending_tools[run_id] = {"name": name, "arguments": arguments}
 
-        # InvariantViolation propagates — NOT inside try/except
-        # Increment local counter AFTER ctx call so they stay in sync on violation.
-        ctx.record_step()
-        self._tool_calls += 1
-
-    def on_tool_end(self, output: str, **kwargs: Any) -> None:
-        ctx = get_active_intercept()
-        if ctx is None:
-            return
-
-        run_id = kwargs.get("run_id")
-        if run_id is not None and run_id in self._pending_tools:
-            info = self._pending_tools.pop(run_id)
-            tool_name = info["name"]
-            tool_input = info["input"]
-        else:
-            tool_name = "unknown"
-            tool_input = ""
-
-        call = ToolCall(
-            name=tool_name,
-            arguments={"input": tool_input},
-            result=output,
-            timestamp=time.monotonic(),
-            was_intercepted=False,
-        )
-        ctx.record_tool_call(call)
+    def on_tool_end(self, output: Any, **kwargs: Any) -> None:
+        self._finish_tool(kwargs.get("run_id"), output)
 
     def on_tool_error(
         self,
         error: BaseException,
         **kwargs: Any,
     ) -> None:
-        run_id = kwargs.get("run_id")
-        if run_id is not None:
-            self._pending_tools.pop(run_id, None)
+        self._finish_tool(kwargs.get("run_id"), error)
+
+    def _finish_tool(self, run_id: UUID | None, result: Any) -> None:
+        info = self._pending_tools.pop(run_id, None) if run_id is not None else None
+        if info is None:
+            return
+        ctx = get_active_intercept()
+        if ctx is None:
+            return
+        ctx.record_tool_call(
+            ToolCall(
+                name=info["name"],
+                arguments=info["arguments"],
+                result=result,
+                timestamp=time.monotonic(),
+                was_intercepted=False,
+            )
+        )
 
     def get_trace(self) -> dict[str, int]:
         """Return counter dict for adapter use."""
