@@ -70,6 +70,8 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 
 `never_calls` and `requires_before` are enforced before the tool runs: a forbidden or out-of-order call raises `InvariantViolation` and the real tool is never invoked (the denied call is still recorded in the trace with `was_denied=True`). Every tool name they mention, and every name passed to `ctx.on(...)`, must be a tool the `Intercept` resolved; otherwise an `InterceptError` lists the resolved names. A method the agent has but the `Intercept` can't see (for example `refund()` without the `tool_` prefix) is rejected before it can run.
 
+An invariant checks the `Intercept`s that belong to the test: those opened inside the test, and those opened by its function-scoped fixtures (including autouse ones). For a fixture's `Intercept`, the trace starts when the test starts, so calls made during fixture setup aren't checked. An `Intercept` held by a module-, class- or session-scoped fixture isn't checked, because its trace spans several tests, and neither is one opened in another thread. A test that relies only on such an `Intercept` fails and says so.
+
 ### What feeds which invariant
 
 `Intercept` sees tool calls on its own, but it can't see LLM calls. `max_llm_calls` and `max_token_cost` only count what one of these sources reports, and a test that declares them with no source errors instead of passing:
