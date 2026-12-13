@@ -378,6 +378,33 @@ class Intercept:
 
         return self
 
+    def _adopt(self, limits: dict[str, int]) -> tuple[int | None, int | None, int | None]:
+        """Let an invariant session take over this already-open Intercept.
+
+        Used for an Intercept that a function-scoped fixture opened before the
+        test ran: the trace restarts so the session sees only its own calls,
+        and the session's runtime limits apply. Returns the previous limits
+        for :meth:`_release`.
+        """
+        saved = (self._max_steps, self._max_tokens, self._max_llm_calls)
+        self._start_time = time.monotonic()
+        self._calls.clear()
+        self._step_counter = 0
+        self._llm_call_counter = 0
+        self._token_counter = 0
+        self._trace = None
+        if "max_steps" in limits:
+            self._max_steps = limits["max_steps"]
+        if "max_tokens" in limits:
+            self._max_tokens = limits["max_tokens"]
+        if "max_llm_calls" in limits:
+            self._max_llm_calls = limits["max_llm_calls"]
+        return saved
+
+    def _release(self, saved: tuple[int | None, int | None, int | None]) -> None:
+        """Give an adopted Intercept back: put its previous limits back."""
+        self._max_steps, self._max_tokens, self._max_llm_calls = saved
+
     def _restore_tools(self) -> None:
         """Put the original tools back. Safe to call more than once."""
         if not self._installed:
