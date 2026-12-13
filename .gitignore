@@ -10,6 +10,7 @@ build/
 venv/
 .pytest_cache/
 .hypothesis/
+.agenthesis/
 .mypy_cache/
 .ruff_cache/
 uv.lock

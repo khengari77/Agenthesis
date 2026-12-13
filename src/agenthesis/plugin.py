@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from agenthesis._context import leaked_state, reset_state
+from agenthesis.live import LIVE_ATTR
 from agenthesis.report import render_failure
 from agenthesis.types import InvariantViolation
 
@@ -130,6 +131,7 @@ def _related_callables(obj: Any) -> Iterator[Any]:
         stack.append(getattr(current, "__wrapped__", None))
         hypothesis_handle = getattr(current, "hypothesis", None)
         stack.append(getattr(hypothesis_handle, "inner_test", None))
+        stack.append(getattr(getattr(current, LIVE_ATTR, None), "inner", None))
 
 
 def _agenthesis_info(item: pytest.Item) -> tuple[bool, list[str], list[list[int]]]:
@@ -220,9 +222,12 @@ def pytest_runtest_makereport(
             report.sections.append(("Agenthesis", text))
     elif report.passed and item.config.getoption("agenthesis_report", False):
         is_agenthesis, names, counters = _agenthesis_info(item)
-        if is_agenthesis:
+        live_state = getattr(getattr(item, "obj", None), LIVE_ATTR, None)
+        if is_agenthesis or live_state is not None:
             parts = []
-            if counters:
+            if live_state is not None and live_state.last_report is not None:
+                parts.append(live_state.last_report.summary())
+            elif counters:
                 parts.append(f"{item.stash.get(_runs_key, 0)} examples")
             if names:
                 parts.append("invariants: " + ", ".join(names))
