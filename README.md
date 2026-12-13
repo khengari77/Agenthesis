@@ -66,7 +66,7 @@ Invariants are checked inside every Hypothesis example, so a violation is report
 | `@requires_before(a, b)` | Tool `a` must be called before tool `b` |
 | `@output_matches_schema(s)` | Output conforms to a JSON schema |
 
-An invariant checks the `Intercept`s that belong to the test: those opened inside the test, and those opened by its function-scoped fixtures (including autouse ones). For a fixture's `Intercept`, the trace starts when the test starts, so calls made during fixture setup aren't checked. An `Intercept` held by a module-, class- or session-scoped fixture isn't checked, because its trace spans several tests, and neither is one opened in another thread. A test that relies only on such an `Intercept` fails and says so.
+An invariant checks the `Intercept`s that belong to the test: those opened inside the test, and those opened by its function-scoped fixtures (including autouse ones). For a fixture's `Intercept`, the trace starts when the test starts, so calls made during fixture setup aren't checked: use the fixture to set things up and run the agent in the test body. If a fixture's `Intercept` has already recorded calls when the test starts, Agenthesis warns with an `AgenthesisWarning`. An `Intercept` held by a module-, class- or session-scoped fixture isn't checked, because its trace spans several tests, and neither is one opened in another thread. A test that relies only on such an `Intercept` fails and says so.
 
 ### Fuzzing Strategies
 
