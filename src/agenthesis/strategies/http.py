@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from hypothesis import strategies as st
 
+from agenthesis.strategies._weighted import weighted_choice
+
 _DEFAULT_PROBABILITIES: dict[int, float] = {
     200: 0.5,
     400: 0.05,
@@ -43,52 +45,33 @@ _ERROR_BODIES: dict[int, list[str]] = {
 }
 
 
-@st.composite
 def http_errors(
-    draw: st.DrawFn,
     probabilities: dict[int, float] | None = None,
-) -> tuple[int, str]:
+) -> st.SearchStrategy[tuple[int, str]]:
     """Generate HTTP status codes with response bodies.
 
     Args:
-        probabilities: Mapping of status code to probability weight.
-                       Defaults to a realistic distribution.
+        probabilities: Mapping of status code to relative weight. Defaults to a
+            realistic distribution (200 half of the time). Weights need not add
+            up to 1. A weight of 0 never happens; frequencies are otherwise
+            approximate, and failing examples shrink towards the first code.
 
     Returns:
         Tuple of (status_code, response_body).
     """
-    probs = probabilities or _DEFAULT_PROBABILITIES
+    probs = probabilities if probabilities is not None else _DEFAULT_PROBABILITIES
+    codes = list(probs)
+    status = weighted_choice(codes, [probs[c] for c in codes])
+    return status.flatmap(
+        lambda code: _BODY_STRATEGIES.get(code, _other_body(code)).map(lambda body: (code, body))
+    )
 
-    codes = list(probs.keys())
-    weights = list(probs.values())
 
-    # Normalize weights
-    total = sum(weights)
-    normalized = [w / total for w in weights]
+def _other_body(status_code: int) -> st.SearchStrategy[str]:
+    return st.sampled_from(["", f'{{"error": "HTTP {status_code}"}}'])
 
-    # Use sampled_from with the weighted distribution
-    # Hypothesis doesn't have direct weighted sampling, so we use a float draw
-    roll = draw(st.floats(min_value=0.0, max_value=1.0 - 1e-10))
-    cumulative = 0.0
-    status_code = codes[-1]  # fallback
-    for code, weight in zip(codes, normalized, strict=False):
-        cumulative += weight
-        if roll < cumulative:
-            status_code = code
-            break
 
-    # Generate body
-    if status_code == 200:
-        body = draw(
-            st.one_of(
-                st.just('{"status": "ok"}'),
-                st.just('{"data": []}'),
-                st.just('{"result": "success"}'),
-            )
-        )
-    elif status_code in _ERROR_BODIES:
-        body = draw(st.sampled_from(_ERROR_BODIES[status_code]))
-    else:
-        body = draw(st.one_of(st.just(""), st.just(f'{{"error": "HTTP {status_code}"}}')))
-
-    return (status_code, body)
+_BODY_STRATEGIES: dict[int, st.SearchStrategy[str]] = {
+    200: st.sampled_from(['{"status": "ok"}', '{"data": []}', '{"result": "success"}']),
+    **{code: st.sampled_from(bodies) for code, bodies in _ERROR_BODIES.items()},
+}
